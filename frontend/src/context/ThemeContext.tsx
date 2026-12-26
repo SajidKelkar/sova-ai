@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 
 type Theme = 'light' | 'dark';
 
@@ -12,7 +13,8 @@ export const TEXT_SIZES: { id: TextSize; label: string }[] = [
 
 interface ThemeContextValue {
   theme: Theme;
-  toggleTheme: () => void;
+  /** Pass the click event so the new theme spreads out from the button. */
+  toggleTheme: (origin?: unknown) => void;
   textSize: TextSize;
   setTextSize: (size: TextSize) => void;
 }
@@ -76,12 +78,45 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     writeSetting(TEXT_SIZE_KEY, textSize);
   }, [textSize]);
 
-  const toggleTheme = useCallback(() => {
-    // A short-lived class makes every surface cross-fade instead of snapping to the new theme.
+  const toggleTheme = useCallback((origin?: unknown) => {
     const root = document.documentElement;
+    const next: Theme = root.classList.contains('dark') ? 'light' : 'dark';
+    const apply = () => {
+      root.classList.toggle('dark', next === 'dark');
+      flushSync(() => setTheme(next));
+    };
+
+    // The new theme spreads out in a circle from the toggle button. The browser animates two
+    // snapshots of the page, so nothing has to re-render mid-switch and it stays smooth.
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const doc = document as Document & {
+      startViewTransition?: (callback: () => void) => { ready: Promise<void>; finished: Promise<void> };
+
+    };
+    if (doc.startViewTransition && !reduceMotion) {
+      const point = origin as { clientX?: number; clientY?: number } | undefined;
+      const x = typeof point?.clientX === 'number' && point.clientX > 0 ? point.clientX : window.innerWidth - 40;
+      const y = typeof point?.clientY === 'number' && point.clientY > 0 ? point.clientY : 36;
+      const radius = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
+      root.classList.add('theme-reveal');
+      const transition = doc.startViewTransition(apply);
+      transition.ready
+        .then(() => {
+          root.animate(
+            { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
+            { duration: 700, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', pseudoElement: '::view-transition-new(root)' },
+          );
+        })
+        .catch(() => undefined);
+      // "finished" always settles (even when a quick second click skips this transition).
+      transition.finished.catch(() => undefined).finally(() => root.classList.remove('theme-reveal'));
+      return;
+    }
+
+    // Fallback (older browsers): a short cross-fade of colors.
     root.classList.add('theme-switching');
-    window.setTimeout(() => root.classList.remove('theme-switching'), 400);
-    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+    window.setTimeout(() => root.classList.remove('theme-switching'), 450);
+    apply();
   }, []);
 
   const setTextSize = useCallback((size: TextSize) => {

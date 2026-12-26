@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Menu, Moon, PanelLeftClose, PanelLeft, PenSquare, Sun, X } from 'lucide-react';
+import { ArrowUpRight, Menu, Moon, PanelLeftClose, PanelLeft, PenSquare, Sun, X } from 'lucide-react';
 import { Sidebar } from '@/components/Sidebar';
 import { MessageList } from '@/components/MessageList';
 import { MessageInput, type ComposerSeed } from '@/components/MessageInput';
@@ -36,7 +36,6 @@ import { generateId } from '@/lib/id';
 import { formatDuration, getFirstName } from '@/lib/format';
 
 const APP_TITLE = 'Sova AI: Chat Assistant';
-
 // Fixed positions and timings for the drifting dust in the chat area (the same on every render).
 const DUST = Array.from({ length: 18 }, (_, index) => ({
   left: (index * 37 + 11) % 97,
@@ -45,6 +44,7 @@ const DUST = Array.from({ length: 18 }, (_, index) => ({
   delay: (index * 5) % 22,
   drift: ((index % 2 === 0 ? 1 : -1) * (14 + ((index * 11) % 36))),
 }));
+
 
 // Turns a failed send into a message a person can act on.
 function describeSendError(err: unknown): string {
@@ -81,8 +81,8 @@ export function ChatPage() {
   const [isSending, setIsSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  // The sidebar is open whenever the page loads. It can be collapsed while using the app.
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  // Guests see only the chat. The sidebar appears once the user is logged in.
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
   const [composerSeed, setComposerSeed] = useState<ComposerSeed | undefined>(undefined);
   const composerSeedCounter = useRef(0);
 
@@ -108,6 +108,10 @@ export function ChatPage() {
   const messageLoadRevision = useRef(0);
   const chatsLoadRevision = useRef(0);
   const wasAuthenticated = useRef(isAuthenticated);
+  useEffect(() => {
+    setSidebarCollapsed(!isAuthenticated);
+    if (!isAuthenticated) setSidebarOpen(false);
+  }, [isAuthenticated]);
 
   const handleAuthError = useCallback(
     (err: unknown) => {
@@ -205,6 +209,8 @@ export function ChatPage() {
       return;
     }
 
+    const light = root.querySelector<HTMLElement>('.cursor-light');
+    const dots = root.querySelector<HTMLElement>('.dots');
     let targetX = window.innerWidth * 0.5;
     let targetY = window.innerHeight * 0.3;
     let currentX = targetX;
@@ -215,10 +221,14 @@ export function ChatPage() {
       currentX += (targetX - currentX) * 0.12;
       currentY += (targetY - currentY) * 0.12;
 
-      root.style.setProperty('--gx', `${currentX.toFixed(1)}px`);
-      root.style.setProperty('--gy', `${currentY.toFixed(1)}px`);
-      root.style.setProperty('--nx', ((currentX / window.innerWidth) * 2 - 1).toFixed(3));
-      root.style.setProperty('--ny', ((currentY / window.innerHeight) * 2 - 1).toFixed(3));
+      // Move only the two layers that react, with transforms. Setting CSS variables on the root
+      // made the browser restyle the whole page on every frame.
+      if (light) light.style.transform = `translate3d(${currentX.toFixed(1)}px, ${currentY.toFixed(1)}px, 0)`;
+      if (dots) {
+        const nx = (currentX / window.innerWidth) * 2 - 1;
+        const ny = (currentY / window.innerHeight) * 2 - 1;
+        dots.style.transform = `translate3d(${(nx * -9).toFixed(2)}px, ${(ny * -9).toFixed(2)}px, 0)`;
+      }
 
       const settled = Math.abs(targetX - currentX) < 0.4 && Math.abs(targetY - currentY) < 0.4;
       frame = settled ? 0 : window.requestAnimationFrame(tick);
@@ -230,6 +240,7 @@ export function ChatPage() {
       if (!frame) frame = window.requestAnimationFrame(tick);
     };
 
+    tick();
     window.addEventListener('pointermove', handleMove, { passive: true });
     return () => {
       window.removeEventListener('pointermove', handleMove);
@@ -559,7 +570,7 @@ export function ChatPage() {
   return (
     <div
       ref={rootRef}
-      className="surface-app relative flex h-[100dvh] overflow-hidden md:gap-2"
+      className={`surface-app relative flex h-[100dvh] overflow-hidden ${sidebarCollapsed ? '' : 'md:gap-2'}`}
     >
       <div className="atmosphere" aria-hidden="true">
         <span className="orb orb-a" />
@@ -591,7 +602,13 @@ export function ChatPage() {
         />
       </div>
 
-      <div className="surface-main panel-in panel-in-late relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden md:my-2 md:mr-2 md:rounded-[22px] md:border md:border-black/[0.06] md:shadow-[0_10px_40px_-18px_rgba(0,0,0,0.25)] dark:md:border-white/[0.06] dark:md:shadow-[0_20px_54px_-20px_rgba(0,0,0,0.85)]">
+      <div
+        className={`surface-main panel-in panel-in-late relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden transition-[margin,border-radius] duration-300 ${
+          sidebarCollapsed
+            ? 'md:m-1.5 md:rounded-[20px] md:border md:border-black/[0.06] md:shadow-[0_10px_40px_-18px_rgba(0,0,0,0.25)] dark:md:border-white/[0.06] dark:md:shadow-[0_20px_54px_-20px_rgba(0,0,0,0.85)]'
+            : 'md:my-2 md:mr-2 md:rounded-[22px] md:border md:border-black/[0.06] md:shadow-[0_10px_40px_-18px_rgba(0,0,0,0.25)] dark:md:border-white/[0.06] dark:md:shadow-[0_20px_54px_-20px_rgba(0,0,0,0.85)]'
+        }`}
+      >
         <div className="panel-fx" aria-hidden="true">
           <span className="rays" />
           {DUST.map((mote, index) => (
@@ -615,14 +632,14 @@ export function ChatPage() {
         <header className="chat-header absolute inset-x-0 top-0 z-20 flex h-14 items-center gap-1 px-2.5">
           <button
             onClick={() => setSidebarOpen(true)}
-            className="icon-button md:hidden"
+            className={`icon-button md:hidden ${isAuthenticated ? '' : 'hidden'}`}
             aria-label="Open sidebar"
           >
             <Menu className="h-5 w-5" />
           </button>
           <button
             onClick={() => setSidebarCollapsed((value) => !value)}
-            className="icon-button hidden md:flex"
+            className={`icon-button hidden ${isAuthenticated ? 'md:flex' : ''}`}
             aria-label="Toggle sidebar"
           >
             {sidebarCollapsed ? (
@@ -631,7 +648,7 @@ export function ChatPage() {
               <PanelLeftClose className="h-[18px] w-[18px]" />
             )}
           </button>
-          {sidebarCollapsed && (
+          {isAuthenticated && sidebarCollapsed && (
             <button
               onClick={handleNewChat}
               className="icon-button hidden md:flex"
@@ -665,6 +682,17 @@ export function ChatPage() {
                 onExport={handleExportConversation}
                 onDelete={() => handleDeleteChatClick(activeChatId)}
               />
+            )}
+            {!isAuthenticated && status !== 'checking' && (
+              <div className="auth-pill mr-1.5">
+                <button onClick={() => setAuthModal('login')} className="auth-pill-login">
+                  Log in
+                </button>
+                <button onClick={() => setAuthModal('signup')} className="auth-pill-signup">
+                  Sign up
+                  <ArrowUpRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
             )}
             <button
               onClick={toggleTheme}

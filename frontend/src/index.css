@@ -1359,3 +1359,275 @@ html.dark {
     display: none;
   }
 }
+/* Guest sign-in capsule in the header: one glass pill, ghost login + ink sign-up. */
+.auth-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9999px;
+  border: 1px solid rgb(0 0 0 / 0.08);
+  background: rgb(255 255 255 / 0.55);
+  backdrop-filter: blur(14px) saturate(1.4);
+  -webkit-backdrop-filter: blur(14px) saturate(1.4);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.8), 0 6px 18px -10px rgb(0 0 0 / 0.35);
+}
+.dark .auth-pill {
+  border-color: rgb(255 255 255 / 0.09);
+  background: rgb(255 255 255 / 0.05);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.07), 0 8px 22px -12px rgb(0 0 0 / 0.9);
+}
+.auth-pill-login,
+.auth-pill-signup {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 9999px;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  transition: background-color 0.2s, color 0.2s, transform 0.15s, box-shadow 0.2s;
+}
+.auth-pill-login {
+  color: rgb(63 63 70);
+}
+.auth-pill-login:hover {
+  background: rgb(0 0 0 / 0.06);
+  color: rgb(9 9 11);
+}
+.dark .auth-pill-login {
+  color: rgb(212 212 216);
+}
+.dark .auth-pill-login:hover {
+  background: rgb(255 255 255 / 0.08);
+  color: #fff;
+}
+.auth-pill-signup {
+  background: linear-gradient(180deg, rgb(var(--brand-1)) 0%, rgb(var(--brand-1) / 0.84) 100%);
+  color: rgb(var(--brand-on));
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.35), 0 6px 14px -8px rgb(0 0 0 / 0.7);
+}
+.auth-pill-signup:hover {
+  transform: translateY(-0.5px);
+}
+.auth-pill-signup:active {
+  transform: scale(0.97);
+}
+.auth-pill-signup svg {
+  transition: transform 0.2s;
+}
+.auth-pill-signup:hover svg {
+  transform: translate(1px, -1px);
+}
+
+/* Auth capsule, refined: roomier, sheen sweep on hover, soft idle halo on sign-up. */
+.auth-pill {
+  padding: 4px;
+  gap: 4px;
+  transition: border-color 0.25s, box-shadow 0.25s;
+}
+.auth-pill:hover {
+  border-color: rgb(0 0 0 / 0.14);
+}
+.dark .auth-pill:hover {
+  border-color: rgb(255 255 255 / 0.16);
+}
+.auth-pill-login,
+.auth-pill-signup {
+  height: 32px;
+  padding: 0 16px;
+  font-size: 13.5px;
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+.auth-pill-signup {
+  gap: 6px;
+}
+.auth-pill-signup::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(105deg, transparent 30%, rgb(255 255 255 / 0.55) 50%, transparent 70%);
+  transform: translateX(-120%);
+}
+.dark .auth-pill-signup::after {
+  background: linear-gradient(105deg, transparent 30%, rgb(0 0 0 / 0.14) 50%, transparent 70%);
+}
+.auth-pill-signup:hover::after {
+  transform: translateX(120%);
+  transition: transform 0.7s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.auth-pill-signup:hover {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.45), 0 8px 20px -8px rgb(0 0 0 / 0.75);
+}
+.dark .auth-pill-signup:hover {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.8), 0 0 22px -4px rgb(255 255 255 / 0.35);
+}
+.auth-pill-login:focus-visible,
+.auth-pill-signup:focus-visible {
+  outline: 2px solid rgb(var(--brand-1) / 0.5);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .auth-pill-signup:hover::after { transition: none; }
+}
+
+/* ---------- Performance ---------- */
+/* The cursor light is a fixed-size layer moved with a GPU transform (set in ChatPage), so following
+   the pointer no longer restyles the page. Same look as the old 760px radial light. */
+.atmosphere .cursor-light {
+  inset: auto;
+  left: -760px;
+  top: -760px;
+  width: 1520px;
+  height: 1520px;
+  background: radial-gradient(
+    closest-side,
+    rgb(var(--brand-1) / 0.17),
+    rgb(var(--brand-1) / 0.05) 40%,
+    transparent 66%
+  );
+  transform: translate3d(50vw, 28vh, 0);
+  will-change: transform;
+}
+.atmosphere .dots {
+  transform: none;
+  will-change: transform;
+}
+/* The sidebar is almost opaque, so blurring what is behind it cost GPU time without a visible change. */
+.surface-sidebar,
+.dark .surface-sidebar {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+/* Keep the blurred light shafts on their own layer so the sway does not re-blur them each frame. */
+.rays {
+  will-change: transform;
+}
+
+/* ---------- Theme switch: circular reveal from the toggle (browser view transitions) ---------- */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+html.theme-reveal::view-transition-old(root) {
+  z-index: 1;
+}
+html.theme-reveal::view-transition-new(root) {
+  z-index: 2;
+}
+
+/* ---------- Light theme: porcelain studio ----------
+   White light on soft silver instead of grey haze: luminous glows, white light shafts,
+   crisp white glass and ink-gradient type. */
+html:not(.dark) .surface-app {
+  background:
+    radial-gradient(1200px 680px at 50% -18%, #ffffff 0%, rgb(255 255 255 / 0) 62%),
+    linear-gradient(180deg, #ededf0 0%, #e1e1e5 100%);
+}
+html:not(.dark) .atmosphere .orb-a {
+  background: radial-gradient(closest-side, rgb(255 255 255 / 0.95), transparent 70%);
+}
+html:not(.dark) .atmosphere .orb-b {
+  background: radial-gradient(closest-side, rgb(113 113 122 / 0.16), transparent 70%);
+}
+html:not(.dark) .atmosphere .orb-c {
+  background: radial-gradient(closest-side, rgb(255 255 255 / 0.8), transparent 70%);
+}
+html:not(.dark) .atmosphere .cursor-light {
+  background: radial-gradient(
+    closest-side,
+    rgb(255 255 255 / 0.9),
+    rgb(255 255 255 / 0.32) 40%,
+    transparent 66%
+  );
+}
+html:not(.dark) .atmosphere .grain {
+  opacity: 0.05;
+}
+html:not(.dark) .atmosphere .dots {
+  opacity: 0.32;
+}
+html:not(.dark) .surface-main {
+  background: linear-gradient(180deg, rgb(248 248 250 / 0.6) 0%, rgb(238 238 241 / 0.48) 100%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.95),
+    0 1px 2px rgb(24 24 27 / 0.04);
+}
+html:not(.dark) .surface-sidebar {
+  background: linear-gradient(180deg, rgb(244 244 246 / 0.96), rgb(234 234 238 / 0.97));
+  box-shadow: 0 24px 50px -32px rgb(24 24 27 / 0.3);
+}
+/* White shafts of light, like a lit studio, in place of grey ones. */
+html:not(.dark) .rays {
+  background: conic-gradient(
+    from 180deg at 50% 0%,
+    transparent 0deg,
+    rgb(255 255 255 / 0.85) 9deg,
+    transparent 22deg,
+    transparent 36deg,
+    rgb(255 255 255 / 0.6) 48deg,
+    transparent 62deg,
+    transparent 298deg,
+    rgb(255 255 255 / 0.7) 314deg,
+    transparent 330deg
+  );
+}
+html:not(.dark) .dust {
+  background: rgb(63 63 70 / 0.38);
+}
+/* Greeting: ink that fades softly toward graphite. */
+html:not(.dark) .font-display {
+  background-image: linear-gradient(180deg, #09090b 20%, #52525b 115%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  /* Text painted from a background is cut at the box edge, so give descenders (g, y, p) room. */
+  padding-bottom: 0.14em;
+  margin-bottom: -0.14em;
+}
+/* Message box: crisp white glass with a layered, soft shadow. */
+html:not(.dark) .chat-composer {
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.96), rgb(252 252 253 / 0.9));
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 1px 2px rgb(24 24 27 / 0.05),
+    0 10px 24px -14px rgb(24 24 27 / 0.18),
+    0 30px 60px -34px rgb(24 24 27 / 0.3);
+}
+html:not(.dark) .chat-composer:focus-within {
+  background: #ffffff;
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 0 0 4px rgb(24 24 27 / 0.04),
+    0 14px 30px -14px rgb(24 24 27 / 0.22),
+    0 36px 70px -34px rgb(24 24 27 / 0.36);
+}
+html:not(.dark) .suggestion-card {
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.92), rgb(250 250 251 / 0.82));
+  border-color: rgb(24 24 27 / 0.06);
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 1px 2px rgb(24 24 27 / 0.04),
+    0 8px 20px -14px rgb(24 24 27 / 0.2);
+}
+html:not(.dark) .suggestion-card:hover {
+  border-color: rgb(24 24 27 / 0.16);
+}
+html:not(.dark) .logo-tile {
+  background: linear-gradient(150deg, #ffffff 0%, #f1f1f3 100%);
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 1px 2px rgb(24 24 27 / 0.06),
+    0 16px 34px -16px rgb(24 24 27 / 0.35);
+}
+html:not(.dark) .auth-pill {
+  background: rgb(255 255 255 / 0.75);
+  border-color: rgb(24 24 27 / 0.07);
+}
