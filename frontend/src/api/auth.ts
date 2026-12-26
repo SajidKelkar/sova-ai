@@ -13,11 +13,39 @@ export interface UserProfile {
   name?: string;
   age?: number;
   email?: string;
+  /** When the account was created (ISO date). */
+  createdAt?: string;
+  preferences?: UserPreferences;
   usage?: {
     tokenUsed?: number;
     tokenLimit?: number;
     resetAt?: string;
+    /** Tokens used since the account was created. */
+    totalTokenUsed?: number;
   };
+}
+
+export type ReplyStyle = 'balanced' | 'concise' | 'detailed' | 'friendly';
+
+/** Personalization the user writes in Edit profile. Sova uses it in every reply. */
+export interface UserPreferences {
+  nickname?: string | null;
+  about?: string | null;
+  replyStyle?: ReplyStyle;
+}
+
+export interface AccountStats {
+  chatCount: number;
+  messageCount: number;
+}
+
+/** Only the name and age can be edited. Send age as null to remove it. */
+export interface ProfileUpdate {
+  name?: string;
+  age?: number | null;
+  nickname?: string | null;
+  about?: string | null;
+  replyStyle?: ReplyStyle;
 }
 
 export function signup(data: SignupRequest) {
@@ -42,6 +70,32 @@ export function logout() {
 
 export function getProfile() {
   return apiRequest<UserProfile | { user: UserProfile }>('/api/user/profile');
+}
+
+export function getAccountStats() {
+  return apiRequest<AccountStats>('/api/user/stats');
+}
+
+export function updateProfile(update: ProfileUpdate) {
+  return apiRequest<UserProfile>('/api/user/profile', {
+    method: 'PATCH',
+    body: update,
+  });
+}
+
+/** On success the server also signs out every other device. */
+export function changePassword(currentPassword: string, newPassword: string) {
+  return apiRequest<{ message: string }>('/api/user/change-password', {
+    method: 'POST',
+    body: { currentPassword, newPassword },
+  });
+}
+
+/** Ends every other session. This device gets a fresh session and stays signed in. */
+export function logoutOtherDevices() {
+  return apiRequest<{ message: string }>('/api/user/logout-others', {
+    method: 'POST',
+  });
 }
 
 export function deleteAccount() {

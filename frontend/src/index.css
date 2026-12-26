@@ -1150,12 +1150,10 @@ html.theme-switching *::after {
   from {
     opacity: 0;
     transform: translateY(16px) scale(0.985);
-    filter: blur(10px);
   }
   to {
     opacity: 1;
     transform: none;
-    filter: blur(0);
   }
 }
 @media (min-width: 768px) {
@@ -1172,12 +1170,10 @@ html.theme-switching *::after {
   from {
     opacity: 0;
     transform: translateY(10px);
-    filter: blur(6px);
   }
   to {
     opacity: 1;
     transform: none;
-    filter: blur(0);
   }
 }
 
@@ -1511,10 +1507,16 @@ html.dark {
 }
 
 /* ---------- Theme switch: circular reveal from the toggle (browser view transitions) ---------- */
-::view-transition-old(root),
-::view-transition-new(root) {
+html.theme-reveal::view-transition-old(root),
+html.theme-reveal::view-transition-new(root) {
   animation: none;
   mix-blend-mode: normal;
+}
+/* Phones: a short cross-fade of two snapshots (cheap for the GPU, nothing re-renders mid-switch). */
+html.theme-fade::view-transition-old(root),
+html.theme-fade::view-transition-new(root) {
+  animation-duration: 260ms;
+  animation-timing-function: ease-out;
 }
 html.theme-reveal::view-transition-old(root) {
   z-index: 1;
@@ -1630,4 +1632,44 @@ html:not(.dark) .logo-tile {
 html:not(.dark) .auth-pill {
   background: rgb(255 255 255 / 0.75);
   border-color: rgb(24 24 27 / 0.07);
+}
+
+/* ---------- Phones: cheaper dialogs and grain ----------
+   Live blur behind full-screen dialogs made them stutter while opening on phones. A slightly darker
+   backdrop looks the same at a glance. The film grain uses a normal blend there for the same reason. */
+@media (max-width: 767px), (pointer: coarse) {
+  [aria-modal='true'],
+  [aria-modal='true'] * {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  [aria-modal='true'] > .absolute.inset-0 {
+    background-color: rgb(0 0 0 / 0.62);
+  }
+  .atmosphere .grain {
+    mix-blend-mode: normal;
+    opacity: 0.05;
+  }
+  .dark .atmosphere .grain {
+    opacity: 0.07;
+  }
+}
+
+/* Sliding highlight of the segmented controls (theme, text size). */
+.segmented-thumb {
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+@media (prefers-reduced-motion: reduce) {
+  .segmented-thumb {
+    transition: none;
+  }
+}
+
+/* Scrolls normally, but without a visible scrollbar (sidebar chat list). */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }

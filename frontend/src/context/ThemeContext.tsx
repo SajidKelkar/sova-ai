@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState, useCallback, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 
 type Theme = 'light' | 'dark';
@@ -93,6 +93,18 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       startViewTransition?: (callback: () => void) => { ready: Promise<void>; finished: Promise<void> };
 
     };
+    // Phones and tablets: the big circular clip was slow there and could stall at the bottom of the
+    // screen (behind the browser toolbar), so they get a quick cross-fade instead.
+    const touchScreen =
+      window.matchMedia('(pointer: coarse)').matches || window.matchMedia('(max-width: 767px)').matches;
+    if (doc.startViewTransition && !reduceMotion && touchScreen) {
+      root.classList.add('theme-fade');
+      const transition = doc.startViewTransition(apply);
+      // A quick second tap skips this transition; that is expected, not an error.
+      transition.ready.catch(() => undefined);
+      transition.finished.catch(() => undefined).finally(() => root.classList.remove('theme-fade'));
+      return;
+    }
     if (doc.startViewTransition && !reduceMotion) {
       const point = origin as { clientX?: number; clientY?: number } | undefined;
       const x = typeof point?.clientX === 'number' && point.clientX > 0 ? point.clientX : window.innerWidth - 40;
@@ -123,8 +135,13 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     setTextSizeState(size);
   }, []);
 
+  const value = useMemo(
+    () => ({ theme, toggleTheme, textSize, setTextSize }),
+    [theme, toggleTheme, textSize, setTextSize],
+  );
+
   return (
-    <ThemeContext.Provider value={{ theme, toggleTheme, textSize, setTextSize }}>
+    <ThemeContext.Provider value={value}>
       {children}
     </ThemeContext.Provider>
   );

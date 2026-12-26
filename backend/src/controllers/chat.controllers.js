@@ -153,3 +153,34 @@ export const getSingleChat = async (req,res)=>{
         })
     }
 }
+
+// Deletes every chat and message of the user in one transaction (Settings > Data & account).
+export const deleteAllChats = async (req,res)=>{
+    let session;
+    try{
+        let deletedChats = 0;
+        session = await mongoose.startSession();
+        await session.withTransaction(async () => {
+            await Message.deleteMany({ userId: req.user._id }, { session });
+            const result = await Chat.deleteMany({ userId: req.user._id }, { session });
+            deletedChats = result.deletedCount;
+        });
+        res.status(200).json({
+            message: "All chats deleted",
+            deletedChats
+        });
+    }catch(err){
+        console.log(err);
+        res.status(500).json({
+            message: "Internal server error"
+        })
+    }finally{
+        if(session){
+            try {
+                await session.endSession();
+            } catch (error) {
+                console.error("MongoDB session cleanup failed:", error);
+            }
+        }
+    }
+};

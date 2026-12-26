@@ -4,6 +4,7 @@ import { login } from '@/api/auth';
 import { useAuth } from '@/context/AuthContext';
 import { ApiError } from '@/api/client';
 import { BrandMark } from './BrandMark';
+import { IS_TOUCH_DEVICE } from '@/lib/platform';
 
 interface LoginDialogProps {
   onClose: () => void;
@@ -108,7 +109,7 @@ export function LoginDialog({ onClose, onNavigate, onSuccess }: LoginDialogProps
                 className="input-field pl-10"
                 autoComplete="email"
                 disabled={loading}
-                autoFocus
+                autoFocus={!IS_TOUCH_DEVICE}
               />
             </div>
           </div>

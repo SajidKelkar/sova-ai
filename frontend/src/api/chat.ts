@@ -160,6 +160,13 @@ export function getChat(chatId: string) {
   });
 }
 
+/** Deletes every conversation and message of the signed-in user. */
+export function deleteAllChats() {
+  return apiRequest<{ deletedChats: number }>('/api/chat', {
+    method: 'DELETE',
+  });
+}
+
 export function deleteChat(chatId: string) {
   return apiRequest<unknown>(`/api/chat/${chatId}`, {
     method: 'DELETE',

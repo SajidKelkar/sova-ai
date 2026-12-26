@@ -1,6 +1,6 @@
 import { Copy, Check, Volume2, VolumeX, Quote, Pencil } from 'lucide-react';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { MarkdownRenderer } from './MarkdownRenderer';
+import { Suspense, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { LazyMarkdownRenderer } from '@/lib/lazyParts';
 import { LoadingIndicator } from './LoadingIndicator';
 import type { NormalizedMessage } from '@/api/message';
 import { BrandMark } from './BrandMark';
@@ -215,7 +215,11 @@ export const MessageBubble = memo(function MessageBubble({
             </div>
 
             <div className="assistant-message-content min-w-0 text-[15px] leading-[1.8] text-gray-800 dark:text-gray-200">
-              {visibleContent && <MarkdownRenderer content={visibleContent} />}
+              {visibleContent && (
+              <Suspense fallback={<div className="whitespace-pre-wrap">{visibleContent}</div>}>
+                <LazyMarkdownRenderer content={visibleContent} highlight={visibleCharacters >= characters.length} />
+              </Suspense>
+            )}
               {isTyping && visibleCharacters < characters.length && (
                 <span className="typing-caret" aria-hidden="true" />
               )}

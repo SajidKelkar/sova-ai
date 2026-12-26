@@ -147,6 +147,7 @@ const handleSendMessage = async (req,res) =>{
             chat,
             oldMessages,
             currentMessage: normalizedContent,
+            preferences: req.user.preferences,
         });
 
         let aiResponse;

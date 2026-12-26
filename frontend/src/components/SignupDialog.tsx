@@ -9,12 +9,14 @@ import {
   X,
   Eye,
   EyeOff,
-  Check,
 } from 'lucide-react';
 import { signup, login } from '@/api/auth';
 import { useAuth } from '@/context/AuthContext';
 import { ApiError } from '@/api/client';
 import { BrandMark } from './BrandMark';
+import { IS_TOUCH_DEVICE } from '@/lib/platform';
+import { getPasswordProblem } from '@/lib/passwordRules';
+import { PasswordChecklist } from './PasswordChecklist';
 
 interface SignupDialogProps {
   onClose: () => void;
@@ -41,14 +43,6 @@ export function SignupDialog({ onClose, onNavigate, onSuccess }: SignupDialogPro
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [loading, onClose]);
 
-  // Shown live while typing, so people see what is missing before pressing the button.
-  const passwordRules = [
-    { label: '8+ characters', met: password.length >= 8 },
-    { label: 'Uppercase letter', met: /[A-Z]/.test(password) },
-    { label: 'Lowercase letter', met: /[a-z]/.test(password) },
-    { label: 'A number', met: /[0-9]/.test(password) },
-    { label: 'A special character', met: /[^A-Za-z0-9]/.test(password) },
-  ];
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -76,13 +70,9 @@ export function SignupDialog({ onClose, onNavigate, onSuccess }: SignupDialogPro
       }
     }
 
-    if (password.length < 8 || new TextEncoder().encode(password).length > 72) {
-      setError('Password must be at least 8 characters and at most 72 bytes long.');
-      return;
-    }
-
-    if (passwordRules.some((rule) => !rule.met)) {
-      setError('Password must include uppercase, lowercase, number, and special characters.');
+    const passwordProblem = getPasswordProblem(password);
+    if (passwordProblem) {
+      setError(passwordProblem);
       return;
     }
 
@@ -171,7 +161,7 @@ export function SignupDialog({ onClose, onNavigate, onSuccess }: SignupDialogPro
                 className="input-field pl-10"
                 autoComplete="name"
                 disabled={loading}
-                autoFocus
+                autoFocus={!IS_TOUCH_DEVICE}
               />
             </div>
           </div>
@@ -179,24 +169,25 @@ export function SignupDialog({ onClose, onNavigate, onSuccess }: SignupDialogPro
           <div>
             <label
               htmlFor="signup-age"
-              className="mb-1.5 flex items-baseline justify-between text-sm font-medium text-gray-700 dark:text-gray-300"
+              className="mb-1.5 flex items-baseline gap-1.5 text-sm font-medium text-gray-700 dark:text-gray-300"
             >
-              <span>Age</span>
-              <span className="text-xs font-normal text-gray-400 dark:text-gray-500">Optional</span>
+              Age
+              <span className="text-xs font-normal text-gray-400 dark:text-gray-500">
+                (optional)
+              </span>
             </label>
             <div className="relative">
               <Calendar className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
               <input
                 id="signup-age"
-                type="number"
+                type="text"
                 value={age}
-                onChange={(e) => setAge(e.target.value)}
+                onChange={(e) => setAge(e.target.value.replace(/\D/g, '').slice(0, 3))}
                 placeholder="Your age"
                 className="input-field pl-10"
-                min="10"
-                max="100"
-                step="1"
                 inputMode="numeric"
+                pattern="[0-9]*"
+                autoComplete="off"
                 disabled={loading}
               />
             </div>
@@ -255,33 +246,7 @@ export function SignupDialog({ onClose, onNavigate, onSuccess }: SignupDialogPro
               </button>
             </div>
 
-            {password.length > 0 && (
-              <ul className="mt-2.5 grid grid-cols-2 gap-x-3 gap-y-1" aria-label="Password requirements">
-                {passwordRules.map((rule) => (
-                  <li
-                    key={rule.label}
-                    className={`flex items-center gap-1.5 text-xs transition-colors ${
-                      rule.met
-                        ? 'text-success-600 dark:text-success-500'
-                        : 'text-gray-400 dark:text-gray-500'
-                    }`}
-                  >
-                    <span
-                      className={`flex h-3.5 w-3.5 flex-shrink-0 items-center justify-center rounded-full border ${
-                        rule.met
-                          ? 'border-success-500 bg-success-500 text-white'
-                          : 'border-gray-300 dark:border-white/20'
-                      }`}
-                      aria-hidden="true"
-                    >
-                      {rule.met && <Check className="h-2.5 w-2.5" strokeWidth={3} />}
-                    </span>
-                    <span>{rule.label}</span>
-                    <span className="sr-only">{rule.met ? '(done)' : '(missing)'}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
+            <PasswordChecklist password={password} />
           </div>
 
           {error && (

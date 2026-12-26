@@ -3,7 +3,9 @@ import {
   useContext,
   useState,
   useCallback,
+  type Dispatch,
   type ReactNode,
+  type SetStateAction,
 } from 'react';
 import { getProfile, normalizeProfile, type UserProfile } from '@/api/auth';
 import { ApiError, isAuthError } from '@/api/client';
@@ -20,7 +22,7 @@ interface AuthContextValue {
   checkAuth: () => Promise<boolean>;
   /** Quietly re-reads the profile (for example the usage meter). Never changes login state. */
   refreshUser: () => Promise<void>;
-  setUser: (user: UserProfile | null) => void;
+  setUser: Dispatch<SetStateAction<UserProfile | null>>;
   logoutFrontend: () => void;
 }
 
@@ -85,7 +87,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const profile = normalizeProfile(await getProfile());
       // Only update a user who is still signed in. If they logged out while this request was
       // running, `prev` is null and nothing is restored.
-      setUser((prev) => (prev && profile ? { ...prev, ...profile } : prev));
+      // A removed age is left out of the reply, so it is copied over explicitly.
+      setUser((prev) => (prev && profile ? { ...prev, ...profile, age: profile.age } : prev));
     } catch {
       // Not important enough to bother the user with an error.
     }

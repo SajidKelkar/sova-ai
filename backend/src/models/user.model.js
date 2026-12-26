@@ -21,6 +21,24 @@ const userSchema = new mongoose.Schema({
     required: true
   },
 
+  // Personalization the user writes themselves. Sent to the AI with every reply (see chatContext).
+  preferences: {
+    nickname: {
+      type: String,
+      trim: true,
+      maxlength: 30
+    },
+    about: {
+      type: String,
+      trim: true,
+      maxlength: 400
+    },
+    replyStyle: {
+      type: String,
+      enum: ["balanced", "concise", "detailed", "friendly"],
+      default: "balanced"
+    }
+  },
   usage: {
     tokenUsed: {
       type: Number,

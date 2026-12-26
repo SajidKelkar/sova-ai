@@ -1,6 +1,6 @@
 import express from "express";
 import userAuthMiddleware from "../middlewares/userAuthMiddleware.js";
-import { createChat, getRecentChats, getSingleChat, deleteChat } from "../controllers/chat.controllers.js";
+import { createChat, getRecentChats, getSingleChat, deleteChat, deleteAllChats } from "../controllers/chat.controllers.js";
 import authenticatedRateLimiter from "../middlewares/authenticatedRateLimiter.js";
 import loadUserMiddleware from "../middlewares/loadUserMiddleware.js";
 const chatRouter = express.Router();
@@ -14,6 +14,7 @@ chatRouter.post("/createChat",createChat);
 chatRouter.get("/getRecentChats",getRecentChats);
 chatRouter.get("/:chatId",getSingleChat);
 chatRouter.get("/",getSingleChat);
+chatRouter.delete("/",deleteAllChats);
 chatRouter.delete("/:chatId",deleteChat);
 
 

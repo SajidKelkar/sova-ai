@@ -8,8 +8,9 @@ import {
   User as UserIcon,
   LogIn,
   PenSquare,
+  Settings as SettingsIcon,
 } from 'lucide-react';
-import { TEXT_SIZES, useTheme } from '@/context/ThemeContext';
+import { getAccountStats, type AccountStats } from '@/api/auth';
 import { useAuth } from '@/context/AuthContext';
 import type { NormalizedChat } from '@/api/chat';
 import { groupChatsByDate } from '@/lib/chatGroups';
@@ -23,7 +24,7 @@ interface SidebarProps {
   onNewChat: () => void;
   onDeleteChat: (chatId: string) => void;
   onLogout: () => void;
-  onDeleteAccount: () => void;
+  onOpenSettings: () => void;
   onLogin: () => void;
   onSignup: () => void;
   isMobileOpen: boolean;
@@ -31,12 +32,18 @@ interface SidebarProps {
   loadingChats: boolean;
 }
 
-// Visual size of the "A" in the text size buttons.
-const TEXT_SIZE_PREVIEW: Record<string, string> = {
-  small: 'text-[11px]',
-  medium: 'text-[14px]',
-  large: 'text-[18px]',
-};
+
+const compactNumber = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
+function formatCount(value: number): string {
+  return value < 1000 ? String(value) : compactNumber.format(value);
+}
+
+function formatMemberSince(createdAt?: string): string | null {
+  if (!createdAt) return null;
+  const date = new Date(createdAt);
+  if (Number.isNaN(date.getTime())) return null;
+  return `Member since ${date.toLocaleDateString(undefined, { month: 'short', year: 'numeric' })}`;
+}
 
 export function Sidebar({
   chats,
@@ -45,14 +52,13 @@ export function Sidebar({
   onNewChat,
   onDeleteChat,
   onLogout,
-  onDeleteAccount,
+  onOpenSettings,
   onLogin,
   onSignup,
   isMobileOpen,
   onCloseMobile,
   loadingChats,
 }: SidebarProps) {
-  const { textSize, setTextSize } = useTheme();
   const { user, isAuthenticated, status } = useAuth();
   const checkingSession = status === 'checking';
   const [menuOpen, setMenuOpen] = useState(false);
@@ -81,7 +87,29 @@ export function Sidebar({
     };
   }, [menuOpen]);
 
-  // Never leave the menu open after logging out.
+  // Chat and message counts, fetched fresh each time the menu opens.
+  const [stats, setStats] = useState<AccountStats | null>(null);
+  const [statsFailed, setStatsFailed] = useState(false);
+  useEffect(() => {
+    if (!menuOpen || !isAuthenticated) return;
+    let current = true;
+    setStatsFailed(false);
+    getAccountStats()
+      .then((result) => {
+        if (current) setStats(result);
+      })
+      .catch(() => {
+        if (current) setStatsFailed(true);
+      });
+    return () => {
+      current = false;
+    };
+  }, [menuOpen, isAuthenticated]);
+
+  // Never leave the menu open after logging out (and forget the previous user's numbers).
+  useEffect(() => {
+    if (!isAuthenticated) setStats(null);
+  }, [isAuthenticated]);
   useEffect(() => {
     if (!isAuthenticated) setMenuOpen(false);
   }, [isAuthenticated]);
@@ -97,6 +125,14 @@ export function Sidebar({
     : 0;
   const resetMs = usage?.resetAt ? new Date(usage.resetAt).getTime() - Date.now() : NaN;
   const resetText = Number.isFinite(resetMs) && resetMs > 0 ? formatDuration(resetMs) : null;
+
+  const initial = (user?.name || user?.email || '').trim().charAt(0).toUpperCase();
+  const profileDetails = [
+    typeof user?.age === 'number' ? `Age ${user.age}` : null,
+    formatMemberSince(user?.createdAt),
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   // Running counter so rows animate in one after the other (capped, so long lists do not lag).
   let rowIndex = 0;
@@ -146,7 +182,7 @@ export function Sidebar({
         </div>
 
         {/* Recent Chats */}
-        <div className="relative z-[1] flex-1 overflow-y-auto px-3 pb-4 pt-5">
+        <div className="no-scrollbar relative z-[1] flex-1 overflow-y-auto px-3 pb-4 pt-5">
           {(loadingChats || checkingSession) && (
             <div className="space-y-1.5">
               {[1, 2, 3, 4].map((item) => (
@@ -228,9 +264,7 @@ export function Sidebar({
                 aria-expanded={menuOpen}
               >
                 <div className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-1 text-sm font-semibold text-brand-on">
-                  {(user?.name || user?.email || 'U').trim().charAt(0).toUpperCase() || (
-                    <UserIcon className="h-4 w-4" />
-                  )}
+                  {initial || <UserIcon className="h-4 w-4" />}
                 </div>
                 <div className="flex-1 overflow-hidden text-left">
                   <p className="truncate text-[13px] font-semibold text-gray-800 dark:text-gray-200">
@@ -257,92 +291,88 @@ export function Sidebar({
               {menuOpen && (
                 <div
                   role="menu"
-                  className="pop-in absolute bottom-[calc(100%+8px)] left-0 right-0 z-50 overflow-hidden rounded-xl border border-gray-200/80 bg-white p-1 shadow-[0_12px_30px_rgba(0,0,0,0.14)] dark:border-white/[0.08] dark:bg-[#1f1f23] dark:shadow-[0_12px_30px_rgba(0,0,0,0.5)]"
+                  aria-label="Account"
+                  className="account-menu pop-in absolute bottom-[calc(100%+8px)] left-0 right-0 z-50 max-h-[min(640px,calc(100dvh-96px))] overflow-y-auto overscroll-contain rounded-2xl border border-gray-200/80 bg-white p-1.5 shadow-[0_16px_40px_rgba(0,0,0,0.16)] dark:border-white/[0.08] dark:bg-[#1f1f23] dark:shadow-[0_16px_40px_rgba(0,0,0,0.55)]"
                   style={{ transformOrigin: 'bottom' }}
                 >
-                  {hasUsage && (
-                    <>
-                      <div className="px-3 pb-2 pt-2.5">
-                        <div className="flex items-center justify-between text-[11px] font-medium text-gray-500 dark:text-gray-400">
-                          <span>Usage</span>
-                          <span>{percentUsed}%</span>
-                        </div>
-                        <div
-                          className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-gray-200 dark:bg-white/10"
-                          role="progressbar"
-                          aria-label="Usage"
-                          aria-valuemin={0}
-                          aria-valuemax={100}
-                          aria-valuenow={percentUsed}
-                        >
-                          <div
-                            className="h-full rounded-full bg-brand-1 transition-all duration-700 ease-out"
-                            style={{ width: `${percentUsed}%` }}
-                          />
-                        </div>
-                        <p className="mt-1.5 text-[11px] text-gray-400 dark:text-gray-500">
-                          {resetText ? `Resets in ${resetText}` : 'Resets soon'}
-                        </p>
-                      </div>
-                      <div className="mb-1 border-t border-gray-100 dark:border-white/[0.07]" />
-                    </>
-                  )}
-
-                  <div className="px-3 pb-2.5 pt-1.5">
-                    <p className="mb-2 text-[11px] font-medium text-gray-500 dark:text-gray-400">
-                      Text size
-                    </p>
-                    <div
-                      className="grid grid-cols-3 gap-1 rounded-lg bg-black/[0.05] p-1 dark:bg-white/[0.06]"
-                      role="group"
-                      aria-label="Text size"
-                    >
-                      {TEXT_SIZES.map((option) => (
-                        <button
-                          key={option.id}
-                          type="button"
-                          onClick={() => setTextSize(option.id)}
-                          aria-label={`${option.label} text`}
-                          aria-pressed={textSize === option.id}
-                          title={option.label}
-                          className={`press flex h-7 items-center justify-center rounded-md font-semibold transition-all duration-200 ${
-                            TEXT_SIZE_PREVIEW[option.id]
-                          } ${
-                            textSize === option.id
-                              ? 'bg-white text-gray-900 shadow-sm dark:bg-white/[0.14] dark:text-white'
-                              : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'
-                          }`}
-                        >
-                          A
-                        </button>
-                      ))}
+                  {/* Who is signed in */}
+                  <div className="flex items-center gap-3 px-2.5 pb-3 pt-2.5">
+                    <div className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-full bg-brand-1 text-base font-semibold text-brand-on">
+                      {initial}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[14px] font-semibold text-gray-900 dark:text-white">
+                        {user?.name || 'User'}
+                      </p>
+                      <p className="truncate text-[12px] text-gray-500 dark:text-gray-400">{user?.email}</p>
+                      {profileDetails && (
+                        <p className="mt-0.5 truncate text-[11px] text-gray-400 dark:text-gray-500">{profileDetails}</p>
+                      )}
                     </div>
                   </div>
-                  <div className="mb-1 border-t border-gray-100 dark:border-white/[0.07]" />
 
-                  <button
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onLogout();
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] text-gray-600 transition-colors hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-white/[0.06]"
-                  >
-                    <LogOut className="h-4 w-4 text-gray-400" />
-                    Log out
-                  </button>
+                  {/* Numbers */}
+                  <div className="mx-2.5 mb-2.5 grid grid-cols-3 divide-x divide-gray-200/80 rounded-xl border border-gray-200/70 py-2 dark:divide-white/[0.08] dark:border-white/[0.07]">
+                    {[
+                      { label: 'Chats', value: stats ? formatCount(stats.chatCount) : null },
+                      { label: 'Messages', value: stats ? formatCount(stats.messageCount) : null },
+                      { label: 'Tokens', value: formatCount(usage?.totalTokenUsed ?? 0) },
+                    ].map((item) => (
+                      <div key={item.label} className="px-1 text-center">
+                        <p className="text-[13px] font-normal tabular-nums leading-tight text-gray-700 dark:text-gray-200">
+                          {item.value ?? (statsFailed ? '–' : <span className="skeleton mx-auto block h-4 w-6 rounded" />)}
+                        </p>
+                        <p className="mt-0.5 text-[10px] uppercase tracking-[0.06em] text-gray-400 dark:text-gray-500">
+                          {item.label}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+
+                  {hasUsage && (
+                    <div className="px-2.5 pb-2.5 pt-1">
+                      <div className="flex items-center justify-between text-[11px] font-medium text-gray-500 dark:text-gray-400">
+                        <span>Usage</span>
+                        <span className="tabular-nums">{percentUsed}%</span>
+                      </div>
+                      <div
+                        className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-gray-200 dark:bg-white/10"
+                        role="progressbar"
+                        aria-label="Usage"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={percentUsed}
+                      >
+                        <div
+                          className="h-full origin-left rounded-full bg-brand-1 transition-transform duration-700 ease-out"
+                          style={{ transform: `scaleX(${percentUsed / 100})` }}
+                        />
+                      </div>
+                      <p className="mt-1.5 text-[11px] text-gray-400 dark:text-gray-500">
+                        {resetText ? `Resets in ${resetText}` : 'Resets soon'}
+                      </p>
+                    </div>
+                  )}
+
                   <div className="my-1 border-t border-gray-100 dark:border-white/[0.07]" />
-                  <button
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onDeleteAccount();
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium text-gray-900 transition-colors hover:bg-gray-100 dark:text-white dark:hover:bg-white/[0.08]"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                    Delete account
-                  </button>
+
+                  {[
+                    { label: 'Settings', icon: SettingsIcon, action: onOpenSettings },
+                    { label: 'Log out', icon: LogOut, action: onLogout },
+                  ].map(({ label, icon: Icon, action }) => (
+                    <button
+                      key={label}
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        action();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] text-gray-700 transition-colors hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-white/[0.06]"
+                    >
+                      <Icon className="h-4 w-4 text-gray-400" />
+                      {label}
+                    </button>
+                  ))}
                 </div>
               )}
             </div>

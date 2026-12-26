@@ -3,7 +3,6 @@ import { ArrowUpRight, Menu, Moon, PanelLeftClose, PanelLeft, PenSquare, Sun, X 
 import { Sidebar } from '@/components/Sidebar';
 import { MessageList } from '@/components/MessageList';
 import { MessageInput, type ComposerSeed } from '@/components/MessageInput';
-import { CommandPalette } from '@/components/CommandPalette';
 import { ChatMenu } from '@/components/ChatMenu';
 import { useTheme } from '@/context/ThemeContext';
 import { useToast } from '@/context/ToastContext';
@@ -16,11 +15,15 @@ import {
 import { EmptyState } from '@/components/EmptyState';
 import { BrandMark } from '@/components/BrandMark';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { CommandPalette } from '@/components/CommandPalette';
 import { LoginDialog } from '@/components/LoginDialog';
 import { SignupDialog } from '@/components/SignupDialog';
+import { SettingsDialog } from '@/components/SettingsDialog';
+import { clearUpdateReloadFlag, prefetchLazyParts } from '@/lib/lazyParts';
 import { useAuth } from '@/context/AuthContext';
 import {
   getRecentChats,
+  deleteAllChats as apiDeleteAllChats,
   deleteChat as apiDeleteChat,
   type NormalizedChat,
 } from '@/api/chat';
@@ -67,7 +70,7 @@ function describeSendError(err: unknown): string {
 type AuthModal = 'login' | 'signup' | null;
 
 export function ChatPage() {
-  const { status, isAuthenticated, logoutFrontend, authError, user, refreshUser } = useAuth();
+  const { status, isAuthenticated, logoutFrontend, authError, user, refreshUser, setUser } = useAuth();
   const checkingSession = status === 'checking';
   const { theme, toggleTheme } = useTheme();
   const { showToast } = useToast();
@@ -81,6 +84,9 @@ export function ChatPage() {
   const [isSending, setIsSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [showDeleteAllChats, setShowDeleteAllChats] = useState(false);
+  const [deletingAllChats, setDeletingAllChats] = useState(false);
   // Guests see only the chat. The sidebar appears once the user is logged in.
   const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
   const [composerSeed, setComposerSeed] = useState<ComposerSeed | undefined>(undefined);
@@ -110,7 +116,11 @@ export function ChatPage() {
   const wasAuthenticated = useRef(isAuthenticated);
   useEffect(() => {
     setSidebarCollapsed(!isAuthenticated);
-    if (!isAuthenticated) setSidebarOpen(false);
+    if (!isAuthenticated) {
+      setSidebarOpen(false);
+      setSettingsOpen(false);
+      setShowDeleteAllChats(false);
+    }
   }, [isAuthenticated]);
 
   const handleAuthError = useCallback(
@@ -193,8 +203,20 @@ export function ChatPage() {
   // not leave the drawer open on top of the chat.
   useEffect(() => {
     setSidebarOpen(false);
-  }, [authModal, isAuthenticated, paletteOpen]);
+  }, [authModal, settingsOpen, isAuthenticated, paletteOpen]);
 
+  // Fetch the split-out parts (dialogs, reply formatting) once the page is idle.
+  useEffect(() => {
+    const idle = window.requestIdleCallback
+      ? window.requestIdleCallback(() => prefetchLazyParts(), { timeout: 2500 })
+      : window.setTimeout(prefetchLazyParts, 1200);
+    const clearFlag = window.setTimeout(clearUpdateReloadFlag, 10000);
+    return () => {
+      if (window.cancelIdleCallback) window.cancelIdleCallback(idle);
+      else window.clearTimeout(idle);
+      window.clearTimeout(clearFlag);
+    };
+  }, []);
   // One soft light for the whole window. It eases toward the pointer, so the glow flows across the
   // sidebar and the chat as a single surface. Skipped on touch screens and for reduced motion.
   const rootRef = useRef<HTMLDivElement>(null);
@@ -367,6 +389,33 @@ export function ChatPage() {
     }
   }, [deleteChatId, activeChatId, handleAuthError]);
 
+  const confirmDeleteAllChats = useCallback(async () => {
+    setDeletingAllChats(true);
+    try {
+      await apiDeleteAllChats();
+      chatsLoadRevision.current += 1;
+      activeViewRevision.current += 1;
+      messageLoadRevision.current += 1;
+      activeChatRef.current = null;
+      setChats([]);
+      setActiveChatId(null);
+      setMessages([]);
+      setLoadingMessages(false);
+      setError(null);
+      setShowDeleteAllChats(false);
+      showToast('All chats deleted');
+    } catch (err) {
+      if (isAuthError(err)) {
+        setShowDeleteAllChats(false);
+        handleAuthError(err);
+        return;
+      }
+      setShowDeleteAllChats(false);
+      showToast('Could not delete your chats. Please try again.', 'error');
+    } finally {
+      setDeletingAllChats(false);
+    }
+  }, [handleAuthError, showToast]);
   const handleSend = useCallback(
     async (content: string) => {
       if (isSending || !content.trim()) return;
@@ -533,6 +582,8 @@ export function ChatPage() {
     authSucceeded.current = false;
   };
 
+  const closeSettings = useCallback(() => setSettingsOpen(false), []);
+
   const authDialogs = (
     <>
       {authModal === 'login' && (
@@ -551,6 +602,30 @@ export function ChatPage() {
             authSucceeded.current = true;
           }}
           onNavigate={(page) => setAuthModal(page)}
+        />
+      )}
+      {isAuthenticated && user && settingsOpen && (
+        <SettingsDialog
+          user={user}
+          chatCount={chats.length}
+          isSending={isSending}
+          onClose={closeSettings}
+          onProfileSaved={(profile) => {
+            // Keep fields the server does not send (for example the id). The age is taken from the
+            // reply even when missing, because a removed age is simply left out of it.
+            setUser((current) => (current ? { ...current, ...profile, age: profile.age } : current));
+            showToast('Saved');
+          }}
+          onPasswordChanged={() => showToast('Password changed. Other devices were signed out.')}
+          onSignedOutOthers={() => showToast('Signed out of all other devices')}
+          onDeleteAllChats={() => {
+            setSettingsOpen(false);
+            setShowDeleteAllChats(true);
+          }}
+          onDeleteAccount={() => {
+            setSettingsOpen(false);
+            setShowDeleteAccount(true);
+          }}
         />
       )}
     </>
@@ -593,7 +668,7 @@ export function ChatPage() {
           onNewChat={handleNewChat}
           onDeleteChat={handleDeleteChatClick}
           onLogout={handleLogout}
-          onDeleteAccount={() => setShowDeleteAccount(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
           onLogin={() => setAuthModal('login')}
           onSignup={() => setAuthModal('signup')}
           isMobileOpen={sidebarOpen}
@@ -694,27 +769,32 @@ export function ChatPage() {
                 </button>
               </div>
             )}
-            <button
-              onClick={toggleTheme}
-              className="icon-button"
-              aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-            >
-              {theme === 'dark' ? (
-                <Sun className="h-[18px] w-[18px]" />
-              ) : (
-                <Moon className="h-[18px] w-[18px]" />
-              )}
-            </button>
-            <button onClick={handleNewChat} className="icon-button md:hidden" aria-label="New chat">
-              <PenSquare className="h-[18px] w-[18px]" />
-            </button>
+            {/* Signed-in users switch the theme in the account menu. */}
+            {!isAuthenticated && (
+              <button
+                onClick={toggleTheme}
+                className="icon-button"
+                aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              >
+                {theme === 'dark' ? (
+                  <Sun className="h-[18px] w-[18px]" />
+                ) : (
+                  <Moon className="h-[18px] w-[18px]" />
+                )}
+              </button>
+            )}
+            {isAuthenticated && (
+              <button onClick={handleNewChat} className="icon-button md:hidden" aria-label="New chat">
+                <PenSquare className="h-[18px] w-[18px]" />
+              </button>
+            )}
           </div>
         </header>
         <div className="relative z-[1] flex min-h-0 w-full min-w-0 flex-1 flex-col">
           {showWelcome ? (
             <EmptyState
               onExampleClick={handleExampleClick}
-              name={isAuthenticated ? getFirstName(user?.name) : undefined}
+              name={isAuthenticated ? user?.preferences?.nickname?.trim() || getFirstName(user?.name) : undefined}
             >
               {composer}
             </EmptyState>
@@ -789,6 +869,17 @@ export function ChatPage() {
         onCancel={() => setDeleteChatId(null)}
       />
 
+      {/* Delete all chats confirmation */}
+      <ConfirmDialog
+        open={showDeleteAllChats}
+        title="Delete all chats?"
+        message="Every conversation and all of its messages will be permanently deleted. This cannot be undone."
+        confirmLabel="Delete all chats"
+        variant="danger"
+        loading={deletingAllChats}
+        onConfirm={confirmDeleteAllChats}
+        onCancel={() => setShowDeleteAllChats(false)}
+      />
       {/* Delete account confirmation */}
       <ConfirmDialog
         open={showDeleteAccount}

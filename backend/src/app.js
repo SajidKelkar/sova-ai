@@ -2,6 +2,7 @@ import express from "express";
 import cookieParser from "cookie-parser";
 import cors from "cors";
 import helmet from "helmet";
+import { createOriginGuard } from "./middlewares/originGuard.js";
 
 const app = express();
 
@@ -27,6 +28,11 @@ app.use(cors({
 
 app.use(express.json({ limit: "256kb" }));
 app.use(cookieParser());
+
+// Refuse state-changing requests that another website started with the user's cookie.
+app.use("/api", createOriginGuard(allowedOrigins, {
+    allowAnyLocalhost: process.env.NODE_ENV !== "production"
+}));
 
 // Responses contain private data (profile, chats, messages), so they must never be cached.
 app.use("/api", (req, res, next) => {
