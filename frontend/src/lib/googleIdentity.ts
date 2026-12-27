@@ -73,6 +73,14 @@ function loadScript(): Promise<GoogleAccountsId> {
   return loading;
 }
 
+/**
+ * Starts downloading Google's script in the background (guests only, once the page is idle or when
+ * Log in / Sign up is hovered), so the button is ready the moment a dialog opens.
+ */
+export function preloadGoogleSignIn() {
+  loadScript().catch(() => undefined);
+}
+
 /** Shows Google's own button inside `parent`. Its credential goes to `onCredential`. */
 export async function renderGoogleButton(
   parent: HTMLElement,

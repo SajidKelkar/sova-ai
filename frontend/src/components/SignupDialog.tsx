@@ -10,11 +10,12 @@ import {
   Eye,
   EyeOff,
 } from 'lucide-react';
-import { signup, login, googleSignIn } from '@/api/auth';
+import { signup, googleSignIn } from '@/api/auth';
 import { useAuth } from '@/context/AuthContext';
 import { ApiError } from '@/api/client';
 import { BrandMark } from './BrandMark';
 import { GoogleButton } from './GoogleButton';
+import { SigningInOverlay } from './SigningInOverlay';
 import { IS_TOUCH_DEVICE } from '@/lib/platform';
 import { getPasswordProblem } from '@/lib/passwordRules';
 import { PasswordChecklist } from './PasswordChecklist';
@@ -27,7 +28,8 @@ interface SignupDialogProps {
 }
 
 export function SignupDialog({ onClose, onNavigate, onSuccess }: SignupDialogProps) {
-  const { checkAuth } = useAuth();
+  const { completeSignIn } = useAuth();
+  // Google has handed over the account; Sova is signing in (shown as an overlay).
   const [name, setName] = useState('');
   const [age, setAge] = useState('');
   const [email, setEmail] = useState('');
@@ -35,6 +37,7 @@ export function SignupDialog({ onClose, onNavigate, onSuccess }: SignupDialogPro
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [googleSigningIn, setGoogleSigningIn] = useState(false);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -49,9 +52,9 @@ export function SignupDialog({ onClose, onNavigate, onSuccess }: SignupDialogPro
   const handleGoogle = async (credential: string) => {
     setError(null);
     setLoading(true);
+    setGoogleSigningIn(true);
     try {
-      await googleSignIn(credential);
-      const authenticated = await checkAuth();
+      const authenticated = await completeSignIn(await googleSignIn(credential));
       if (!authenticated) {
         setError("Signed in with Google, but we couldn't load your account. Please try again.");
         return;
@@ -62,6 +65,7 @@ export function SignupDialog({ onClose, onNavigate, onSuccess }: SignupDialogPro
       setError(err instanceof ApiError ? err.message : 'Unable to connect to the server. Please try again.');
     } finally {
       setLoading(false);
+      setGoogleSigningIn(false);
     }
   };
   const handleSubmit = async (e: React.FormEvent) => {
@@ -100,21 +104,14 @@ export function SignupDialog({ onClose, onNavigate, onSuccess }: SignupDialogPro
     setLoading(true);
 
     try {
-      await signup({
+      // Signing up also signs you in (the server sets the session), so no second login is needed.
+      const reply = await signup({
         name: trimmedName,
         ...(ageNum !== undefined ? { age: ageNum } : {}),
         email: trimmedEmail,
         password,
       });
-
-      try {
-        await login(trimmedEmail, password);
-      } catch {
-        setError('Your account was created, but automatic sign-in failed. Please sign in manually.');
-        return;
-      }
-
-      const authenticated = await checkAuth();
+      const authenticated = await completeSignIn(reply);
       if (!authenticated) {
         setError("Your account was created, but we couldn't verify the sign-in. Please try signing in again.");
         return;
@@ -143,6 +140,7 @@ export function SignupDialog({ onClose, onNavigate, onSuccess }: SignupDialogPro
       <div className="absolute inset-0 bg-black/45 backdrop-blur-[10px]" onClick={onClose} />
 
       <div className="fade-up relative max-h-[calc(100dvh-2rem)] w-full max-w-[420px] overflow-y-auto rounded-[26px] border border-gray-200/80 bg-white/90 backdrop-blur-2xl p-7 shadow-[0_28px_90px_rgba(0,0,0,0.2)] dark:border-white/[0.1] dark:bg-[#1c1c1f]/85 sm:p-8">
+        {googleSigningIn && <SigningInOverlay />}
         <button
           onClick={onClose}
           className="absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-xl text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-white/[0.08] dark:hover:text-gray-200"
@@ -292,8 +290,8 @@ export function SignupDialog({ onClose, onNavigate, onSuccess }: SignupDialogPro
           )}
 
           <button type="submit" className="btn-primary w-full" disabled={loading}>
-            {loading ? 'Creating account…' : 'Create account'}
-            {!loading && <ArrowRight className="h-4 w-4" />}
+            {loading && !googleSigningIn ? 'Creating account…' : 'Create account'}
+            {(!loading || googleSigningIn) && <ArrowRight className="h-4 w-4" />}
           </button>
         </form>
 

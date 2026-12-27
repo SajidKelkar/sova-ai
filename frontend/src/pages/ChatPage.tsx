@@ -20,7 +20,8 @@ import { LoginDialog } from '@/components/LoginDialog';
 import { SignupDialog } from '@/components/SignupDialog';
 import { SettingsDialog } from '@/components/SettingsDialog';
 import { clearUpdateReloadFlag, prefetchLazyParts } from '@/lib/lazyParts';
-import { forgetGoogleSession } from '@/lib/googleIdentity';
+import { forgetGoogleSession, preloadGoogleSignIn } from '@/lib/googleIdentity';
+import { afterFirstPaint } from '@/lib/afterFirstPaint';
 import { useAuth } from '@/context/AuthContext';
 import {
   getRecentChats,
@@ -209,27 +210,21 @@ export function ChatPage() {
 
   const rootRef = useRef<HTMLDivElement>(null);
 
+  // Guests: download Google's sign-in script in the background once the page is idle, so the
+  // "Sign in with Google" button is ready the moment Log in / Sign up is opened.
+  useEffect(() => {
+    if (status !== 'unauthenticated') return;
+    return afterFirstPaint(preloadGoogleSignIn, 600);
+  }, [status]);
+
   // The background effects (glows, light beams, grain, dust) are switched on only after the page has
   // painted and gone idle, so the first frames only draw the content and the page appears smoothly.
   useEffect(() => {
     const root = rootRef.current;
     if (!root) return;
-    let idle = 0;
-    let frame = window.requestAnimationFrame(() => {
-      frame = window.requestAnimationFrame(() => {
-        const turnOn = () => {
-          root.dataset.fx = 'on';
-        };
-        idle = window.requestIdleCallback
-          ? window.requestIdleCallback(turnOn, { timeout: 1200 })
-          : window.setTimeout(turnOn, 400);
-      });
+    return afterFirstPaint(() => {
+      root.dataset.fx = 'on';
     });
-    return () => {
-      window.cancelAnimationFrame(frame);
-      if (window.cancelIdleCallback) window.cancelIdleCallback(idle);
-      else window.clearTimeout(idle);
-    };
   }, []);
   // Fetch the split-out parts (dialogs, reply formatting) once the page is idle.
   useEffect(() => {
@@ -790,7 +785,12 @@ export function ChatPage() {
               />
             )}
             {!isAuthenticated && status !== 'checking' && (
-              <div className="auth-pill mr-1.5">
+              <div
+                className="auth-pill mr-1.5"
+                onPointerEnter={preloadGoogleSignIn}
+                onTouchStart={preloadGoogleSignIn}
+                onFocus={preloadGoogleSignIn}
+              >
                 <button onClick={() => setAuthModal('login')} className="auth-pill-login">
                   Log in
                 </button>

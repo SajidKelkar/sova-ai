@@ -5,6 +5,7 @@ import { useAuth } from '@/context/AuthContext';
 import { ApiError } from '@/api/client';
 import { BrandMark } from './BrandMark';
 import { GoogleButton } from './GoogleButton';
+import { SigningInOverlay } from './SigningInOverlay';
 import { IS_TOUCH_DEVICE } from '@/lib/platform';
 
 interface LoginDialogProps {
@@ -15,12 +16,14 @@ interface LoginDialogProps {
 }
 
 export function LoginDialog({ onClose, onNavigate, onSuccess }: LoginDialogProps) {
-  const { checkAuth } = useAuth();
+  const { completeSignIn } = useAuth();
+  // Google has handed over the account; Sova is signing in (shown as an overlay).
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [googleSigningIn, setGoogleSigningIn] = useState(false);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -34,9 +37,9 @@ export function LoginDialog({ onClose, onNavigate, onSuccess }: LoginDialogProps
   const handleGoogle = async (credential: string) => {
     setError(null);
     setLoading(true);
+    setGoogleSigningIn(true);
     try {
-      await googleSignIn(credential);
-      const authenticated = await checkAuth();
+      const authenticated = await completeSignIn(await googleSignIn(credential));
       if (!authenticated) {
         setError("Signed in with Google, but we couldn't load your account. Please try again.");
         return;
@@ -47,6 +50,7 @@ export function LoginDialog({ onClose, onNavigate, onSuccess }: LoginDialogProps
       setError(err instanceof ApiError ? err.message : 'Unable to connect to the server. Please try again.');
     } finally {
       setLoading(false);
+      setGoogleSigningIn(false);
     }
   };
   const handleSubmit = async (e: React.FormEvent) => {
@@ -61,9 +65,7 @@ export function LoginDialog({ onClose, onNavigate, onSuccess }: LoginDialogProps
     setLoading(true);
 
     try {
-      await login(email.trim(), password);
-
-      const authenticated = await checkAuth();
+      const authenticated = await completeSignIn(await login(email.trim(), password));
       if (!authenticated) {
         setError('Unable to verify your account. Please try again.');
         return;
@@ -92,6 +94,7 @@ export function LoginDialog({ onClose, onNavigate, onSuccess }: LoginDialogProps
       <div className="absolute inset-0 bg-black/45 backdrop-blur-[10px]" onClick={onClose} />
 
       <div className="fade-up relative max-h-[calc(100dvh-2rem)] w-full max-w-[420px] overflow-y-auto rounded-[26px] border border-gray-200/80 bg-white/90 backdrop-blur-2xl p-7 shadow-[0_28px_90px_rgba(0,0,0,0.2)] dark:border-white/[0.1] dark:bg-[#1c1c1f]/85 sm:p-8">
+        {googleSigningIn && <SigningInOverlay />}
         <button
           onClick={onClose}
           className="absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-xl text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-white/[0.08] dark:hover:text-gray-200"
@@ -188,8 +191,8 @@ export function LoginDialog({ onClose, onNavigate, onSuccess }: LoginDialogProps
           )}
 
           <button type="submit" className="btn-primary w-full" disabled={loading}>
-            {loading ? 'Signing in…' : 'Sign in'}
-            {!loading && <ArrowRight className="h-4 w-4" />}
+            {loading && !googleSigningIn ? 'Signing in…' : 'Sign in'}
+            {(!loading || googleSigningIn) && <ArrowRight className="h-4 w-4" />}
           </button>
         </form>
 

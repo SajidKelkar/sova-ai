@@ -12,6 +12,12 @@ const MAX_CREDENTIAL_LENGTH = 4096;
 // The library downloads Google's public signing keys and caches them.
 const client = new OAuth2Client();
 
+/** Downloads Google's public signing keys ahead of time (the library caches them). Never throws. */
+export const warmUpGoogleKeys = () =>
+    client.getFederatedSignonCertsAsync().catch((error) => {
+        console.error("Could not pre-load Google sign-in keys:", error?.message || error);
+    });
+
 /** A Google sign-in that must be refused. The message is safe to show to the user. */
 export class GoogleTokenError extends Error {}
 

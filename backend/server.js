@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import app from "./src/app.js";
 import connectDb from "./src/config/db.js";
 import { connectRedis, redisClient } from "./src/config/redis.js";
+import { warmUpGoogleKeys } from "./src/utils/googleAuth.js";
 
 const REQUIRED_ENV = ["MONGO_URL", "JWT_SECRET", "REDIS_URL", "OPENROUTER_API_KEY"];
 
@@ -21,6 +22,8 @@ const startServer = async ()=>{
 
         const server = app.listen(PORT, () => {
             console.log(`Server is listening on port ${PORT}`);
+            // So the first "Sign in with Google" does not wait for Google's keys to download.
+            warmUpGoogleKeys();
         });
 
         // Hosting proxies (Render, AWS) keep connections open for a while. Node's default

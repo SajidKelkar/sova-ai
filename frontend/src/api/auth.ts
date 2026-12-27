@@ -53,15 +53,21 @@ export interface ProfileUpdate {
   replyStyle?: ReplyStyle;
 }
 
+/** Sign-in replies include the full profile, so no extra "who am I?" request is needed. */
+export interface SignInResponse {
+  message?: string;
+  profile?: UserProfile;
+}
+
 export function signup(data: SignupRequest) {
-  return apiRequest('/api/user/signup', {
+  return apiRequest<SignInResponse>('/api/user/signup', {
     method: 'POST',
     body: data,
   });
 }
 
 export function login(email: string, password: string) {
-  return apiRequest('/api/user/login', {
+  return apiRequest<SignInResponse>('/api/user/login', {
     method: 'POST',
     body: { email, password },
   });
@@ -105,7 +111,7 @@ export function logoutOtherDevices() {
 
 /** Signs in (or creates an account) with the ID token from Google's button. */
 export function googleSignIn(credential: string) {
-  return apiRequest<{ message: string }>('/api/user/google', {
+  return apiRequest<SignInResponse>('/api/user/google', {
     method: 'POST',
     body: { credential },
   });

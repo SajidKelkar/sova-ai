@@ -21,6 +21,11 @@ interface AuthContextValue {
   isAuthenticated: boolean;
   authError: string | null;
   checkAuth: () => Promise<boolean>;
+  /**
+   * Finishes a sign-in from the server's reply. Uses the profile in the reply when there is one
+   * (no extra request); otherwise asks the server, as before.
+   */
+  completeSignIn: (reply?: { profile?: UserProfile } | null) => Promise<boolean>;
   /** Quietly re-reads the profile (for example the usage meter). Never changes login state. */
   refreshUser: () => Promise<void>;
   setUser: Dispatch<SetStateAction<UserProfile | null>>;
@@ -130,6 +135,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const completeSignIn = useCallback(
+    async (reply?: { profile?: UserProfile } | null) => {
+      const profile = reply?.profile ? normalizeProfile(reply.profile) : null;
+      if (!profile || !(profile._id || profile.id || profile.email)) return checkAuth();
+      latestCheck.current += 1; // Any check still running is older than this sign-in.
+      setSessionHint(true);
+      setUser(profile);
+      setStatus('authenticated');
+      setAuthError(null);
+      return true;
+    },
+    [checkAuth],
+  );
+
   const logoutFrontend = useCallback(() => {
     latestCheck.current += 1;
     setSessionHint(false);
@@ -140,7 +159,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, status, isAuthenticated: status === 'authenticated', authError, checkAuth, refreshUser, setUser, logoutFrontend }}
+      value={{ user, status, isAuthenticated: status === 'authenticated', authError, checkAuth, completeSignIn, refreshUser, setUser, logoutFrontend }}
     >
       {children}
     </AuthContext.Provider>

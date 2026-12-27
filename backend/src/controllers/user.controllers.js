@@ -8,6 +8,7 @@ import { googleVerifier, GoogleTokenError, nameFromGoogle } from "../utils/googl
 import { redisClient } from "../config/redis.js";
 import { createToken, cookieOption, clearCookieOption, SESSION_MAX_SECONDS, sessionsResetKey } from "../utils/authToken.js";
 import { hitRateLimit } from "../utils/rateLimit.js";
+import { resetUsageIfNeeded } from "../utils/userUsage.js";
 
 // Compared against when an email is unknown, so "no such user" and "wrong password"
 // take about the same time and cannot be told apart by timing.
@@ -66,7 +67,8 @@ export const signup = async (req,res) =>{
             message: "User Created Successfully",
             name,
             age,
-            email
+            email,
+            profile: toProfile(createUser, true)
         })
     }catch(err){
         // Two simultaneous signups with the same email can both pass the check above.
@@ -129,7 +131,8 @@ export const login = async (req,res) =>{
             name: userExists.name,
             age: userExists.age,
             email: userExists.email,
-            usage: userExists.usage
+            usage: userExists.usage,
+            profile: toProfile(await resetUsageIfNeeded(userExists), true)
         });
     }catch(err){
         console.log(err);
@@ -396,7 +399,8 @@ export const googleSignIn = async (req,res) =>{
         res.status(200).json({
             message: "Signed in with Google",
             name: user.name,
-            email: user.email
+            email: user.email,
+            profile: toProfile(await resetUsageIfNeeded(user), Boolean(user.password))
         });
     }catch(err){
         console.log(err);

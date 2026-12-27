@@ -1697,3 +1697,13 @@ html:not(.dark) .auth-pill {
 .surface-app:not([data-fx='on']) .panel-fx * {
   animation-play-state: paused;
 }
+
+/* "Signing you in" overlay: appears almost at once, so the dialog never looks frozen. */
+.overlay-in {
+  animation: overlay-in 120ms ease-out both;
+}
+@keyframes overlay-in {
+  from {
+    opacity: 0;
+  }
+}
