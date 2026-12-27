@@ -16,9 +16,22 @@ const userSchema = new mongoose.Schema({
     trim: true,
     lowercase: true
   },
+  // Accounts created with "Sign in with Google" have no password until the user sets one.
   password: {
     type: String,
-    required: true
+    required: function () {
+      return !this.googleId;
+    }
+  },
+  // Google's permanent account id ("sub"). Unique, but most accounts do not have one.
+  googleId: {
+    type: String,
+    unique: true,
+    sparse: true
+  },
+  avatarUrl: {
+    type: String,
+    maxlength: 500
   },
 
   // Personalization the user writes themselves. Sent to the AI with every reply (see chatContext).

@@ -1644,7 +1644,14 @@ html:not(.dark) .auth-pill {
     backdrop-filter: none !important;
   }
   [aria-modal='true'] > .absolute.inset-0 {
-    background-color: rgb(0 0 0 / 0.62);
+    background-color: rgb(0 0 0 / 0.78);
+  }
+  /* Without the blur, a see-through panel would show the page behind it, so panels are solid here. */
+  html [aria-modal='true'] > .relative {
+    background-color: #ffffff;
+  }
+  html.dark [aria-modal='true'] > .relative {
+    background-color: #1c1c1f;
   }
   .atmosphere .grain {
     mix-blend-mode: normal;
@@ -1672,4 +1679,21 @@ html:not(.dark) .auth-pill {
 }
 .no-scrollbar::-webkit-scrollbar {
   display: none;
+}
+
+/* ---------- Smooth first load ----------
+   The decorative layers stay hidden (not drawn at all) until the page has painted and gone idle
+   (ChatPage sets data-fx="on"), then fade in. Their animations wait until then too. */
+.atmosphere,
+.panel-fx {
+  transition: opacity 900ms ease, visibility 0s;
+}
+.surface-app:not([data-fx='on']) .atmosphere,
+.surface-app:not([data-fx='on']) .panel-fx {
+  opacity: 0;
+  visibility: hidden;
+}
+.surface-app:not([data-fx='on']) .atmosphere *,
+.surface-app:not([data-fx='on']) .panel-fx * {
+  animation-play-state: paused;
 }

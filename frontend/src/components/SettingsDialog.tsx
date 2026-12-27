@@ -18,8 +18,12 @@ import {
 } from 'lucide-react';
 import {
   changePassword,
+  confirmWithGoogle,
   getAccountStats,
+  linkGoogle,
   logoutOtherDevices,
+  setPassword,
+  unlinkGoogle,
   updateProfile,
   type ProfileUpdate,
   type ReplyStyle,
@@ -30,6 +34,7 @@ import { TEXT_SIZES, useTheme } from '@/context/ThemeContext';
 import { getPasswordProblem } from '@/lib/passwordRules';
 import { PasswordChecklist } from './PasswordChecklist';
 import { SegmentedControl } from './SegmentedControl';
+import { GoogleButton } from './GoogleButton';
 
 export type SettingsSection = 'general' | 'profile' | 'personalization' | 'security' | 'data';
 
@@ -426,7 +431,23 @@ function PersonalizationSection({ user, onSaved }: { user: UserProfile; onSaved:
 }
 
 // ---------------------------------------------------------------- Security
-function SecuritySection({ onPasswordChanged, onSignedOutOthers }: { onPasswordChanged: () => void; onSignedOutOthers: () => void }) {
+function SecuritySection({
+  user,
+  active,
+  onPasswordChanged,
+  onPasswordSet,
+  onSignedOutOthers,
+  onProfileSaved,
+}: {
+  user: UserProfile;
+  active: boolean;
+  onPasswordChanged: () => void;
+  onPasswordSet: () => void;
+  onSignedOutOthers: () => void;
+  onProfileSaved: (profile: UserProfile, message?: string) => void;
+}) {
+  // Accounts made with Google have no password until they set one.
+  const hasPassword = user.hasPassword !== false;
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -435,10 +456,14 @@ function SecuritySection({ onPasswordChanged, onSignedOutOthers }: { onPasswordC
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  // Setting a password needs a recent sign-in; then the user confirms with Google first.
+  const [needsConfirm, setNeedsConfirm] = useState(false);
+  const [googleError, setGoogleError] = useState<string | null>(null);
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!currentPassword) {
+    if (hasPassword && !currentPassword) {
       setError('Enter your current password.');
       return;
     }
@@ -447,7 +472,7 @@ function SecuritySection({ onPasswordChanged, onSignedOutOthers }: { onPasswordC
       setError(problem);
       return;
     }
-    if (newPassword === currentPassword) {
+    if (hasPassword && newPassword === currentPassword) {
       setError('Your new password must be different from the current one.');
       return;
     }
@@ -458,11 +483,39 @@ function SecuritySection({ onPasswordChanged, onSignedOutOthers }: { onPasswordC
     setError(null);
     setSaving(true);
     try {
-      await changePassword(currentPassword, newPassword);
+      if (hasPassword) {
+        await changePassword(currentPassword, newPassword);
+        onPasswordChanged();
+      } else {
+        await setPassword(newPassword);
+        onPasswordSet();
+      }
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
-      onPasswordChanged();
+    } catch (err) {
+      if (err instanceof ApiError && (err.body as { code?: string } | null)?.code === 'REAUTH_REQUIRED') {
+        setNeedsConfirm(true);
+        setError(null);
+      } else {
+        setError(errorText(err));
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // After confirming with Google, finish setting the password that is already typed in.
+  const handleConfirmWithGoogle = async (credential: string) => {
+    setError(null);
+    setSaving(true);
+    try {
+      await confirmWithGoogle(credential);
+      await setPassword(newPassword);
+      setNeedsConfirm(false);
+      setNewPassword('');
+      setConfirmPassword('');
+      onPasswordSet();
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -484,22 +537,57 @@ function SecuritySection({ onPasswordChanged, onSignedOutOthers }: { onPasswordC
     }
   };
 
+  const handleConnectGoogle = async (credential: string) => {
+    setGoogleError(null);
+    setGoogleBusy(true);
+    try {
+      onProfileSaved(await linkGoogle(credential), 'Google account connected');
+    } catch (err) {
+      setGoogleError(errorText(err));
+    } finally {
+      setGoogleBusy(false);
+    }
+  };
+
+  const handleDisconnectGoogle = async () => {
+    setGoogleError(null);
+    setGoogleBusy(true);
+    try {
+      onProfileSaved(await unlinkGoogle(), 'Google account disconnected');
+    } catch (err) {
+      setGoogleError(errorText(err));
+    } finally {
+      setGoogleBusy(false);
+    }
+  };
+
   const filled = Boolean(currentPassword || newPassword || confirmPassword);
 
   return (
     <>
       <SectionHeader title="Security" description="Keep your account safe." />
       <form onSubmit={handleSubmit} className="space-y-4" noValidate>
-        <p className="text-sm font-medium text-gray-800 dark:text-gray-100">Change password</p>
-        <PasswordInput
-          id="current-password"
-          label="Current password"
-          value={currentPassword}
-          onChange={setCurrentPassword}
-          placeholder="Enter your current password"
-          autoComplete="current-password"
-          disabled={saving}
-        />
+        <div>
+          <p className="text-sm font-medium text-gray-800 dark:text-gray-100">
+            {hasPassword ? 'Change password' : 'Set a password'}
+          </p>
+          {!hasPassword && (
+            <p className="mt-0.5 text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+              You sign in with Google. Add a password to also sign in with your email.
+            </p>
+          )}
+        </div>
+        {hasPassword && (
+          <PasswordInput
+            id="current-password"
+            label="Current password"
+            value={currentPassword}
+            onChange={setCurrentPassword}
+            placeholder="Enter your current password"
+            autoComplete="current-password"
+            disabled={saving}
+          />
+        )}
         <div>
           <PasswordInput
             id="new-password"
@@ -521,11 +609,55 @@ function SecuritySection({ onPasswordChanged, onSignedOutOthers }: { onPasswordC
           autoComplete="new-password"
           disabled={saving}
         />
+        {needsConfirm && !hasPassword && (
+          <div className="space-y-2.5 rounded-xl border border-gray-200 p-3.5 dark:border-white/[0.1]" role="status">
+            <p className="text-xs leading-relaxed text-gray-600 dark:text-gray-300">
+              For your security, confirm it's you with the Google account connected to Sova. Your new password
+              will be saved right after.
+            </p>
+            {active && <GoogleButton text="continue_with" onCredential={handleConfirmWithGoogle} disabled={saving} />}
+          </div>
+        )}
         <FormError message={error} />
-        <SaveBar dirty={filled} saving={saving} saved={false} label="Update password" />
+        <SaveBar dirty={filled} saving={saving} saved={false} label={hasPassword ? 'Update password' : 'Set password'} />
       </form>
 
       <div className="mt-6 border-t border-gray-100 pt-5 dark:border-white/[0.07]">
+        <SettingRow
+          title="Google account"
+          description={
+            user.googleConnected
+              ? hasPassword
+                ? `Connected. You can also sign in with Google as ${user.email}.`
+                : 'Connected. Set a password above before you can disconnect Google.'
+              : `Sign in with one click using the Google account for ${user.email}.`
+          }
+        >
+          {user.googleConnected ? (
+            <div className="flex items-center gap-2">
+              <span className="flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
+                <Check className="h-3.5 w-3.5" />
+                Connected
+              </span>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={handleDisconnectGoogle}
+                disabled={googleBusy || !hasPassword}
+              >
+                {googleBusy ? 'Disconnecting…' : 'Disconnect'}
+              </button>
+            </div>
+          ) : (
+            <div className="w-full sm:w-[240px]">
+              {active && <GoogleButton text="continue_with" onCredential={handleConnectGoogle} disabled={googleBusy} />}
+            </div>
+          )}
+        </SettingRow>
+        <FormError message={googleError} />
+      </div>
+
+      <div className="mt-5 border-t border-gray-100 pt-5 dark:border-white/[0.07]">
         <SettingRow
           title="Sign out of all other devices"
           description="Ends every session except this one, for example on a phone you no longer use."
@@ -550,7 +682,6 @@ function SecuritySection({ onPasswordChanged, onSignedOutOthers }: { onPasswordC
     </>
   );
 }
-
 // ---------------------------------------------------------------- Data & account
 function DataSection({
   chatCount,
@@ -618,8 +749,9 @@ interface SettingsDialogProps {
   chatCount: number;
   isSending: boolean;
   onClose: () => void;
-  onProfileSaved: (profile: UserProfile) => void;
+  onProfileSaved: (profile: UserProfile, message?: string) => void;
   onPasswordChanged: () => void;
+  onPasswordSet: () => void;
   onSignedOutOthers: () => void;
   onDeleteAllChats: () => void;
   onDeleteAccount: () => void;
@@ -633,6 +765,7 @@ export function SettingsDialog({
   onClose,
   onProfileSaved,
   onPasswordChanged,
+  onPasswordSet,
   onSignedOutOthers,
   onDeleteAllChats,
   onDeleteAccount,
@@ -652,7 +785,16 @@ export function SettingsDialog({
     general: <GeneralSection />,
     profile: <ProfileSection user={user} onSaved={onProfileSaved} />,
     personalization: <PersonalizationSection user={user} onSaved={onProfileSaved} />,
-    security: <SecuritySection onPasswordChanged={onPasswordChanged} onSignedOutOthers={onSignedOutOthers} />,
+    security: (
+      <SecuritySection
+        user={user}
+        active={section === 'security'}
+        onPasswordChanged={onPasswordChanged}
+        onPasswordSet={onPasswordSet}
+        onSignedOutOthers={onSignedOutOthers}
+        onProfileSaved={onProfileSaved}
+      />
+    ),
     data: (
       <DataSection
         chatCount={chatCount}

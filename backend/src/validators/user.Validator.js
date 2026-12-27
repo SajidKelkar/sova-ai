@@ -67,6 +67,17 @@ export const changePasswordSchema = z.object({
     { message: "Your new password must be different from the current one", path: ["newPassword"] }
 );
 
+export const googleCredentialSchema = z.strictObject({
+    credential: z.string({ error: "Google sign-in failed. Please try again." })
+        .min(20, "Google sign-in failed. Please try again.")
+        .max(4096, "Google sign-in failed. Please try again."),
+}, { error: "Google sign-in failed. Please try again." });
+
+// For accounts created with Google, which have no password yet.
+export const setPasswordSchema = z.strictObject({
+    newPassword: passwordSchema,
+}, { error: "Enter a new password" });
+
 export const loginSchema = z.object({
     email:
         z.preprocess(

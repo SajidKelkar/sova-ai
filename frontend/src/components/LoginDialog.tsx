@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Mail, Lock, ArrowRight, AlertCircle, X, Eye, EyeOff } from 'lucide-react';
-import { login } from '@/api/auth';
+import { login, googleSignIn } from '@/api/auth';
 import { useAuth } from '@/context/AuthContext';
 import { ApiError } from '@/api/client';
 import { BrandMark } from './BrandMark';
+import { GoogleButton } from './GoogleButton';
 import { IS_TOUCH_DEVICE } from '@/lib/platform';
 
 interface LoginDialogProps {
@@ -29,6 +30,25 @@ export function LoginDialog({ onClose, onNavigate, onSuccess }: LoginDialogProps
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [loading, onClose]);
 
+  // "Continue with Google": Google's button hands over a signed ID token; the server checks it.
+  const handleGoogle = async (credential: string) => {
+    setError(null);
+    setLoading(true);
+    try {
+      await googleSignIn(credential);
+      const authenticated = await checkAuth();
+      if (!authenticated) {
+        setError("Signed in with Google, but we couldn't load your account. Please try again.");
+        return;
+      }
+      onSuccess?.();
+      onClose();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to connect to the server. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
@@ -88,6 +108,18 @@ export function LoginDialog({ onClose, onNavigate, onSuccess }: LoginDialogProps
           <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
             Sign in to continue your conversations
           </p>
+        </div>
+
+        <GoogleButton text="signin_with" onCredential={handleGoogle} disabled={loading} />
+
+        <div className="my-5 flex items-center gap-3 text-xs text-gray-400 dark:text-gray-500" aria-hidden="true">
+
+          <span className="h-px flex-1 bg-gray-200 dark:bg-white/[0.08]" />
+
+          or use your email
+
+          <span className="h-px flex-1 bg-gray-200 dark:bg-white/[0.08]" />
+
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">

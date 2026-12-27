@@ -45,6 +45,28 @@ function formatMemberSince(createdAt?: string): string | null {
   return `Member since ${date.toLocaleDateString(undefined, { month: 'short', year: 'numeric' })}`;
 }
 
+// The Google profile photo when there is one, otherwise the first letter of the name.
+function Avatar({ url, initial, className }: { url?: string | null; initial: string; className: string }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [url]);
+  if (url && !failed) {
+    return (
+      <img
+        src={url}
+        alt=""
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+        className={`rounded-full object-cover ${className}`}
+      />
+    );
+  }
+  return (
+    <div className={`flex items-center justify-center rounded-full bg-brand-1 font-semibold text-brand-on ${className}`}>
+      {initial || <UserIcon className="h-4 w-4" />}
+    </div>
+  );
+}
+
 export function Sidebar({
   chats,
   activeChatId,
@@ -263,9 +285,7 @@ export function Sidebar({
                 aria-haspopup="menu"
                 aria-expanded={menuOpen}
               >
-                <div className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-1 text-sm font-semibold text-brand-on">
-                  {initial || <UserIcon className="h-4 w-4" />}
-                </div>
+                <Avatar url={user?.avatarUrl} initial={initial} className="h-9 w-9 text-sm" />
                 <div className="flex-1 overflow-hidden text-left">
                   <p className="truncate text-[13px] font-semibold text-gray-800 dark:text-gray-200">
                     {user?.name || user?.email || 'User'}
@@ -297,9 +317,7 @@ export function Sidebar({
                 >
                   {/* Who is signed in */}
                   <div className="flex items-center gap-3 px-2.5 pb-3 pt-2.5">
-                    <div className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-full bg-brand-1 text-base font-semibold text-brand-on">
-                      {initial}
-                    </div>
+                    <Avatar url={user?.avatarUrl} initial={initial} className="h-11 w-11 flex-shrink-0 text-base" />
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-[14px] font-semibold text-gray-900 dark:text-white">
                         {user?.name || 'User'}

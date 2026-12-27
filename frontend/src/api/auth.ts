@@ -15,6 +15,11 @@ export interface UserProfile {
   email?: string;
   /** When the account was created (ISO date). */
   createdAt?: string;
+  /** Profile photo from Google, if the account is connected to Google. */
+  avatarUrl?: string | null;
+  /** False for accounts made with Google that have not set a password yet. */
+  hasPassword?: boolean;
+  googleConnected?: boolean;
   preferences?: UserPreferences;
   usage?: {
     tokenUsed?: number;
@@ -95,6 +100,44 @@ export function changePassword(currentPassword: string, newPassword: string) {
 export function logoutOtherDevices() {
   return apiRequest<{ message: string }>('/api/user/logout-others', {
     method: 'POST',
+  });
+}
+
+/** Signs in (or creates an account) with the ID token from Google's button. */
+export function googleSignIn(credential: string) {
+  return apiRequest<{ message: string }>('/api/user/google', {
+    method: 'POST',
+    body: { credential },
+  });
+}
+
+/** Connects a Google account to the signed-in account (Settings > Security). */
+export function linkGoogle(credential: string) {
+  return apiRequest<UserProfile>('/api/user/google/link', {
+    method: 'POST',
+    body: { credential },
+  });
+}
+
+export function unlinkGoogle() {
+  return apiRequest<UserProfile>('/api/user/google/unlink', {
+    method: 'POST',
+  });
+}
+
+/** "Confirm it's you" with the connected Google account; starts a fresh session on this device. */
+export function confirmWithGoogle(credential: string) {
+  return apiRequest<{ message: string }>('/api/user/google/reauth', {
+    method: 'POST',
+    body: { credential },
+  });
+}
+
+/** For accounts made with Google, which have no password yet. Needs a recent sign-in. */
+export function setPassword(newPassword: string) {
+  return apiRequest<{ message: string }>('/api/user/set-password', {
+    method: 'POST',
+    body: { newPassword },
   });
 }
 

@@ -3,6 +3,7 @@ import {
   useContext,
   useState,
   useCallback,
+  useRef,
   type Dispatch,
   type ReactNode,
   type SetStateAction,
@@ -40,38 +41,71 @@ function wait(ms: number) {
   return new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 }
 
+// Remembers on this device whether someone was signed in. Visitors without it are shown as guests
+// straight away (Log in / Sign up appear instantly) while the session check runs in the background,
+// instead of waiting for the server, which can take a while to wake up.
+const SESSION_HINT_KEY = 'sova-signed-in';
+
+// '1' = signed in last time, '0' = signed out. Without the hint, someone who has used Sova on this
+// device before (any other saved setting) might still be signed in, so they wait for the check;
+// only a brand-new visitor is shown as a guest straight away.
+function hasSessionHint(): boolean {
+  try {
+    const hint = localStorage.getItem(SESSION_HINT_KEY);
+    if (hint !== null) return hint === '1';
+    for (let i = 0; i < localStorage.length; i += 1) {
+      if (localStorage.key(i)?.startsWith('sova-')) return true;
+    }
+    return false;
+  } catch {
+    return true; // Storage blocked: fall back to waiting for the check, as before.
+  }
+}
+
+function setSessionHint(signedIn: boolean) {
+  try {
+    localStorage.setItem(SESSION_HINT_KEY, signedIn ? '1' : '0');
+  } catch {
+    // Ignore: the hint only makes the first screen faster.
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
-  const [status, setStatus] = useState<AuthStatus>('checking');
+  const [status, setStatus] = useState<AuthStatus>(() => (hasSessionHint() ? 'checking' : 'unauthenticated'));
+  // Only the newest check may change the state. A check started on page load (before signing in)
+  // must not undo a later sign-in when its answer arrives late.
+  const latestCheck = useRef(0);
   const [authError, setAuthError] = useState<string | null>(null);
 
   const checkAuth = useCallback(async () => {
+    const checkId = ++latestCheck.current;
+    const isLatest = () => checkId === latestCheck.current;
+    // A guest (no hint) is not told about a failed background check: they were never signed in.
+    const expectSession = hasSessionHint();
     for (let attempt = 0; ; attempt += 1) {
       try {
         const data = await getProfile();
         const profile = normalizeProfile(data);
-
-        if (profile && (profile._id || profile.id || profile.email)) {
-          setUser(profile);
-          setStatus('authenticated');
-          setAuthError(null);
-          return true;
-        }
-
-        setUser(null);
-        setStatus('unauthenticated');
+        const signedIn = Boolean(profile && (profile._id || profile.id || profile.email));
+        if (!isLatest()) return signedIn;
+        setSessionHint(signedIn);
+        setUser(signedIn ? profile : null);
+        setStatus(signedIn ? 'authenticated' : 'unauthenticated');
         setAuthError(null);
-        return false;
+        return signedIn;
       } catch (err) {
-        if (attempt < MAX_SESSION_CHECK_RETRIES && isTemporaryFailure(err)) {
+        if (attempt < MAX_SESSION_CHECK_RETRIES && isTemporaryFailure(err) && isLatest()) {
           await wait(1500 * (attempt + 1));
           continue;
         }
-
+        if (!isLatest()) return false;
+        // Only a definite "not signed in" clears the hint; a sleeping server does not.
+        if (isAuthError(err)) setSessionHint(false);
         setUser(null);
         setStatus('unauthenticated');
         setAuthError(
-          isAuthError(err)
+          isAuthError(err) || !expectSession
             ? null
             : err instanceof Error
               ? err.message
@@ -81,10 +115,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     }
   }, []);
-
   const refreshUser = useCallback(async () => {
+    const checkAtStart = latestCheck.current;
     try {
       const profile = normalizeProfile(await getProfile());
+      // A sign-in, sign-out or session check that happened meanwhile is newer: keep its result.
+      if (checkAtStart !== latestCheck.current) return;
       // Only update a user who is still signed in. If they logged out while this request was
       // running, `prev` is null and nothing is restored.
       // A removed age is left out of the reply, so it is copied over explicitly.
@@ -95,6 +131,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logoutFrontend = useCallback(() => {
+    latestCheck.current += 1;
+    setSessionHint(false);
     setUser(null);
     setStatus('unauthenticated');
     setAuthError(null);

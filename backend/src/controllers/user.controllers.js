@@ -3,7 +3,8 @@ import Chat from "../models/chat.model.js";
 import Message from "../models/message.model.js"
 import mongoose from "mongoose";
 import bcrypt from "bcrypt";
-import { signupSchema, loginSchema, updateProfileSchema, changePasswordSchema } from "../validators/user.Validator.js";
+import { signupSchema, loginSchema, updateProfileSchema, changePasswordSchema, googleCredentialSchema, setPasswordSchema } from "../validators/user.Validator.js";
+import { googleVerifier, GoogleTokenError, nameFromGoogle } from "../utils/googleAuth.js";
 import { redisClient } from "../config/redis.js";
 import { createToken, cookieOption, clearCookieOption, SESSION_MAX_SECONDS, sessionsResetKey } from "../utils/authToken.js";
 import { hitRateLimit } from "../utils/rateLimit.js";
@@ -103,6 +104,14 @@ export const login = async (req,res) =>{
             })
         }
 
+        // Accounts made with Google have no password (yet). Same timing as a wrong password.
+        if(!userExists.password){
+            await bcrypt.compare(password, await dummyPasswordHash);
+            return res.status(401).json({
+                message: "This account uses Google sign-in. Continue with Google instead."
+            })
+        }
+
         const isMatch = await bcrypt.compare(password,userExists.password);
 
         if(!isMatch){
@@ -147,13 +156,16 @@ export const logout = async (req,res) =>{
     })
 };
 
-// What the app may see about a user. Never includes the password hash.
-const toProfile = (user) => ({
+// What the app may see about a user. Never includes the password hash (only whether one is set).
+const toProfile = (user, hasPassword) => ({
+    hasPassword,
     name:  user.name,
     age:   user.age,
     email: user.email,
     usage: user.usage,
     createdAt: user.createdAt,
+    avatarUrl: user.avatarUrl || null,
+    googleConnected: Boolean(user.googleId),
     preferences: {
         nickname: user.preferences?.nickname || null,
         about: user.preferences?.about || null,
@@ -161,9 +173,13 @@ const toProfile = (user) => ({
     }
 });
 
-export const profile = (req,res) =>{
+// The loaded user never carries the password hash, so whether one is set is looked up separately.
+const profileFor = async (user) =>
+    toProfile(user, Boolean(await User.exists({ _id: user._id, password: { $type: "string" } })));
+
+export const profile = async (req,res) =>{
     try{
-        res.status(200).json(toProfile(req.user))
+        res.status(200).json(await profileFor(req.user))
     }catch(err){
         console.log(err);
         res.status(500).json({
@@ -222,7 +238,7 @@ export const updateProfile = async (req,res) =>{
                 message: "User doesn't exist"
             });
         }
-        res.status(200).json(toProfile(updatedUser));
+        res.status(200).json(await profileFor(updatedUser));
     }catch(err){
         console.log(err);
         res.status(500).json({
@@ -288,6 +304,11 @@ export const changePassword = async (req,res) =>{
                 message: "User doesn't exist"
             });
         }
+        if(!user.password){
+            return res.status(400).json({
+                message: "Your account does not have a password yet. Set one instead."
+            });
+        }
         // 400, not 401: the session is fine, only the typed password is wrong.
         const isMatch = await bcrypt.compare(currentPassword, user.password);
         if(!isMatch){
@@ -318,6 +339,207 @@ export const changePassword = async (req,res) =>{
     }
 };
 
+// ---------------------------------------------------------------- Sign in with Google
+// The browser gets a signed ID token from Google; googleVerifier checks it. Accounts are matched by
+// Google's permanent account id. An existing account with the same email is NOT linked
+// automatically: Sova never verified emails at signup, so someone could have registered your Gmail
+// address with their own password first. Linking happens only from Settings, while signed in.
+const ACCOUNT_EXISTS_MESSAGE =
+    "An account with this email already exists. Log in with your password, then connect Google in Settings > Security.";
+
+const readGoogleIdentity = async (req, res) => {
+    const validation = googleCredentialSchema.safeParse(req.body);
+    if(!validation.success){
+        res.status(400).json({ message: validation.error.issues[0].message });
+        return null;
+    }
+    try {
+        return await googleVerifier.verify(validation.data.credential);
+    } catch (err) {
+        if (err instanceof GoogleTokenError) {
+            res.status(401).json({ message: err.message });
+            return null;
+        }
+        throw err;
+    }
+};
+
+export const googleSignIn = async (req,res) =>{
+    try{
+        const identity = await readGoogleIdentity(req, res);
+        if (!identity) return;
+
+        let user = await User.findOne({ googleId: identity.googleId });
+        if (!user) {
+            if (await User.exists({ email: identity.email })) {
+                return res.status(409).json({ message: ACCOUNT_EXISTS_MESSAGE, code: "ACCOUNT_EXISTS" });
+            }
+            try {
+                user = await User.create({
+                    name: nameFromGoogle(identity.name, identity.email),
+                    email: identity.email,
+                    googleId: identity.googleId,
+                    avatarUrl: identity.avatarUrl
+                });
+            } catch (err) {
+                if (err?.code !== 11000) throw err;
+                // A second sign-in arrived at the same moment and created the account first,
+                // or someone signed up with this email in between.
+                user = await User.findOne({ googleId: identity.googleId });
+                if (!user) {
+                    return res.status(409).json({ message: ACCOUNT_EXISTS_MESSAGE, code: "ACCOUNT_EXISTS" });
+                }
+            }
+        }
+
+        res.cookie("token", createToken(user.email, user._id), cookieOption);
+        res.status(200).json({
+            message: "Signed in with Google",
+            name: user.name,
+            email: user.email
+        });
+    }catch(err){
+        console.log(err);
+        res.status(500).json({
+            message: "Internal server error"
+        })
+    }
+};
+
+// Settings > Security: connect the Google account that uses the same email as this account.
+export const linkGoogle = async (req,res) =>{
+    try{
+        const identity = await readGoogleIdentity(req, res);
+        if (!identity) return;
+        if (req.user.googleId === identity.googleId) {
+            return res.status(200).json(await profileFor(req.user));
+        }
+        if (req.user.googleId) {
+            return res.status(409).json({ message: "Disconnect the current Google account first." });
+        }
+        if (identity.email !== req.user.email) {
+            return res.status(400).json({ message: `Choose the Google account that uses ${req.user.email}.` });
+        }
+        if (await User.exists({ googleId: identity.googleId, _id: { $ne: req.user._id } })) {
+            return res.status(409).json({ message: "This Google account is already used by another Sova account." });
+        }
+        const set = { googleId: identity.googleId };
+        if (!req.user.avatarUrl && identity.avatarUrl) set.avatarUrl = identity.avatarUrl;
+        let updatedUser;
+        try {
+            updatedUser = await User.findByIdAndUpdate(req.user._id, { $set: set }, {
+                returnDocument: "after",
+                runValidators: true
+            }).select("-password");
+        } catch (err) {
+            if (err?.code === 11000) {
+                return res.status(409).json({ message: "This Google account is already used by another Sova account." });
+            }
+            throw err;
+        }
+        if(!updatedUser){
+            return res.status(404).json({ message: "User doesn't exist" });
+        }
+        res.status(200).json(await profileFor(updatedUser));
+    }catch(err){
+        console.log(err);
+        res.status(500).json({
+            message: "Internal server error"
+        })
+    }
+};
+
+// Only allowed when a password is set, so nobody can lock themselves out of their account.
+export const unlinkGoogle = async (req,res) =>{
+    try{
+        if (!req.user.googleId) {
+            return res.status(200).json(await profileFor(req.user));
+        }
+        const hasPassword = await User.exists({ _id: req.user._id, password: { $type: "string" } });
+        if (!hasPassword) {
+            return res.status(400).json({ message: "Set a password first, so you can still sign in without Google." });
+        }
+        const updatedUser = await User.findByIdAndUpdate(
+            req.user._id,
+            { $unset: { googleId: 1, avatarUrl: 1 } },
+            { returnDocument: "after" }
+        ).select("-password");
+        if(!updatedUser){
+            return res.status(404).json({ message: "User doesn't exist" });
+        }
+        res.status(200).json(await profileFor(updatedUser));
+    }catch(err){
+        console.log(err);
+        res.status(500).json({
+            message: "Internal server error"
+        })
+    }
+};
+
+// Setting a password needs a recent sign-in: otherwise someone who briefly got hold of a session
+// could add their own password and keep the account. Settings then asks to confirm with Google.
+const RECENT_SIGN_IN_SECONDS = 10 * 60;
+
+const signedInRecently = (req) => {
+    const sessionStart = Number.isFinite(req.tokenPayload?.sst) ? req.tokenPayload.sst : req.tokenPayload?.iat;
+    return Number.isFinite(sessionStart) && Math.floor(Date.now() / 1000) - sessionStart <= RECENT_SIGN_IN_SECONDS;
+};
+
+// Settings > Security: "confirm it's you" with the Google account that is connected. Starts a fresh
+// session on this device (the old token is retired).
+export const reauthWithGoogle = async (req,res) =>{
+    try{
+        const identity = await readGoogleIdentity(req, res);
+        if (!identity) return;
+        if (!req.user.googleId || identity.googleId !== req.user.googleId) {
+            return res.status(403).json({ message: "Choose the Google account that is connected to Sova." });
+        }
+        res.cookie("token", createToken(req.user.email, req.user._id), cookieOption);
+        try {
+            await blockCurrentToken(req);
+        } catch (blockError) {
+            console.error("Retiring the previous token failed:", blockError);
+        }
+        res.status(200).json({ message: "Confirmed" });
+    }catch(err){
+        console.log(err);
+        res.status(500).json({
+            message: "Internal server error"
+        })
+    }
+};
+
+// For accounts made with Google, which have no password yet. Changing an existing password goes
+// through changePassword, which asks for the current one.
+export const setPassword = async (req,res) =>{
+    try{
+        const validation = setPasswordSchema.safeParse(req.body);
+        if(!validation.success){
+            return res.status(400).json({ message: validation.error.issues[0].message });
+        }
+        if (!signedInRecently(req)) {
+            return res.status(403).json({
+                message: "For your security, confirm it's you with Google before setting a password.",
+                code: "REAUTH_REQUIRED"
+            });
+        }
+        const hashedPassword = await bcrypt.hash(validation.data.newPassword, 12);
+        // Only sets it when there is none, in one step, so this can never replace a password.
+        const result = await User.updateOne(
+            { _id: req.userId, password: { $exists: false } },
+            { $set: { password: hashedPassword } }
+        );
+        if (result.matchedCount !== 1) {
+            return res.status(400).json({ message: "You already have a password. Use Change password instead." });
+        }
+        res.status(200).json({ message: "Password set" });
+    }catch(err){
+        console.log(err);
+        res.status(500).json({
+            message: "Internal server error"
+        })
+    }
+};
 export const deleteAccount = async (req,res) =>{
     let session;
     try{

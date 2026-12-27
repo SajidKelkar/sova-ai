@@ -20,6 +20,7 @@ import { LoginDialog } from '@/components/LoginDialog';
 import { SignupDialog } from '@/components/SignupDialog';
 import { SettingsDialog } from '@/components/SettingsDialog';
 import { clearUpdateReloadFlag, prefetchLazyParts } from '@/lib/lazyParts';
+import { forgetGoogleSession } from '@/lib/googleIdentity';
 import { useAuth } from '@/context/AuthContext';
 import {
   getRecentChats,
@@ -126,6 +127,7 @@ export function ChatPage() {
   const handleAuthError = useCallback(
     (err: unknown) => {
       if (isAuthError(err)) {
+        forgetGoogleSession();
         logoutFrontend();
       }
     },
@@ -205,6 +207,30 @@ export function ChatPage() {
     setSidebarOpen(false);
   }, [authModal, settingsOpen, isAuthenticated, paletteOpen]);
 
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  // The background effects (glows, light beams, grain, dust) are switched on only after the page has
+  // painted and gone idle, so the first frames only draw the content and the page appears smoothly.
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    let idle = 0;
+    let frame = window.requestAnimationFrame(() => {
+      frame = window.requestAnimationFrame(() => {
+        const turnOn = () => {
+          root.dataset.fx = 'on';
+        };
+        idle = window.requestIdleCallback
+          ? window.requestIdleCallback(turnOn, { timeout: 1200 })
+          : window.setTimeout(turnOn, 400);
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(frame);
+      if (window.cancelIdleCallback) window.cancelIdleCallback(idle);
+      else window.clearTimeout(idle);
+    };
+  }, []);
   // Fetch the split-out parts (dialogs, reply formatting) once the page is idle.
   useEffect(() => {
     const idle = window.requestIdleCallback
@@ -219,7 +245,6 @@ export function ChatPage() {
   }, []);
   // One soft light for the whole window. It eases toward the pointer, so the glow flows across the
   // sidebar and the chat as a single surface. Skipped on touch screens and for reduced motion.
-  const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const root = rootRef.current;
@@ -527,6 +552,7 @@ export function ChatPage() {
     } catch {
       // proceed regardless
     } finally {
+      forgetGoogleSession();
       logoutFrontend();
     }
   }, [logoutFrontend]);
@@ -535,6 +561,7 @@ export function ChatPage() {
     setDeletingAccount(true);
     try {
       await apiDeleteAccount();
+      forgetGoogleSession();
       logoutFrontend();
       setShowDeleteAccount(false);
     } catch (err) {
@@ -610,13 +637,17 @@ export function ChatPage() {
           chatCount={chats.length}
           isSending={isSending}
           onClose={closeSettings}
-          onProfileSaved={(profile) => {
+          onProfileSaved={(profile, message) => {
             // Keep fields the server does not send (for example the id). The age is taken from the
             // reply even when missing, because a removed age is simply left out of it.
             setUser((current) => (current ? { ...current, ...profile, age: profile.age } : current));
-            showToast('Saved');
+            showToast(message ?? 'Saved');
           }}
           onPasswordChanged={() => showToast('Password changed. Other devices were signed out.')}
+          onPasswordSet={() => {
+            setUser((current) => (current ? { ...current, hasPassword: true } : current));
+            showToast('Password set. You can now also sign in with your email.');
+          }}
           onSignedOutOthers={() => showToast('Signed out of all other devices')}
           onDeleteAllChats={() => {
             setSettingsOpen(false);
@@ -678,7 +709,7 @@ export function ChatPage() {
       </div>
 
       <div
-        className={`surface-main panel-in panel-in-late relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden transition-[margin,border-radius] duration-300 ${
+        className={`surface-main relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden transition-[margin,border-radius] duration-300 ${
           sidebarCollapsed
             ? 'md:m-1.5 md:rounded-[20px] md:border md:border-black/[0.06] md:shadow-[0_10px_40px_-18px_rgba(0,0,0,0.25)] dark:md:border-white/[0.06] dark:md:shadow-[0_20px_54px_-20px_rgba(0,0,0,0.85)]'
             : 'md:my-2 md:mr-2 md:rounded-[22px] md:border md:border-black/[0.06] md:shadow-[0_10px_40px_-18px_rgba(0,0,0,0.25)] dark:md:border-white/[0.06] dark:md:shadow-[0_20px_54px_-20px_rgba(0,0,0,0.85)]'
