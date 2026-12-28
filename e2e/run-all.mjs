@@ -18,8 +18,8 @@ const SUITE_TIMEOUT_MS = 12 * 60 * 1000;
 // Browser suites first (they cover the whole app), then the API and security suites.
 const ALL_SUITES = [
   "ui", "settings-ui", "google-ui", "reauth-ui", "phone-fixes", "phone-dialogs",
-  "fast-first-screen", "signin-speed", "update-reload",
-  "account-api", "settings-api", "personalization-api", "google-api", "reauth-api", "csrf-api",
+  "fast-first-screen", "signin-speed", "update-reload", "chat-stream-ui",
+  "account-api", "settings-api", "personalization-api", "google-api", "reauth-api", "csrf-api", "stream-api",
 ];
 
 const requested = process.argv.slice(2);

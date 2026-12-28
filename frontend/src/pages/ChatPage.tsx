@@ -31,8 +31,7 @@ import {
 } from '@/api/chat';
 import {
   getMessages,
-  sendMessageToChat,
-  sendMessageNew,
+  streamReply,
   type NormalizedMessage,
 } from '@/api/message';
 import { logout as apiLogout, deleteAccount as apiDeleteAccount } from '@/api/auth';
@@ -41,6 +40,8 @@ import { generateId } from '@/lib/id';
 import { formatDuration, getFirstName } from '@/lib/format';
 
 const APP_TITLE = 'Sova AI: Chat Assistant';
+// How often a reply that is being written is redrawn (about 20 times a second).
+const STREAM_RENDER_MS = 50;
 // Fixed positions and timings for the drifting dust in the chat area (the same on every render).
 const DUST = Array.from({ length: 18 }, (_, index) => ({
   left: (index * 37 + 11) % 97,
@@ -83,7 +84,14 @@ export function ChatPage() {
   const [messages, setMessages] = useState<NormalizedMessage[]>([]);
   const [loadingChats, setLoadingChats] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
-  const [isSending, setIsSending] = useState(false);
+  // Replies being written, keyed by the view (chat screen) they were sent from. A reply keeps
+  // going in the background when another chat is opened, so only its own chat is "busy".
+  const replyStreams = useRef(new Map<number, AbortController>());
+  const [streamingViews, setStreamingViews] = useState<readonly number[]>([]);
+  // Mirrors activeViewRevision (below) so the page re-renders when the view changes.
+  const [viewRevision, setViewRevision] = useState(0);
+  const isSending = streamingViews.includes(viewRevision);
+  const isAnyReplyStreaming = streamingViews.length > 0;
   const [error, setError] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -325,7 +333,10 @@ export function ChatPage() {
   // When user logs out, clear private state
   useEffect(() => {
     if (wasAuthenticated.current && !isAuthenticated) {
+      // Signed out: replies still being written are stopped (their views are gone).
+      replyStreams.current.forEach((controller) => controller.abort());
       activeViewRevision.current += 1;
+      setViewRevision(activeViewRevision.current);
       messageLoadRevision.current += 1;
       chatsLoadRevision.current += 1;
       activeChatRef.current = null;
@@ -360,6 +371,7 @@ export function ChatPage() {
         return;
       }
       activeViewRevision.current += 1;
+      setViewRevision(activeViewRevision.current);
       activeChatRef.current = chatId;
       setActiveChatId(chatId);
       setMessages([]);
@@ -377,6 +389,7 @@ export function ChatPage() {
     }
     setSidebarOpen(false);
     activeViewRevision.current += 1;
+      setViewRevision(activeViewRevision.current);
     messageLoadRevision.current += 1;
     activeChatRef.current = null;
     setActiveChatId(null);
@@ -398,6 +411,7 @@ export function ChatPage() {
       setChats((prev) => prev.filter((c) => c.id !== deleteChatId));
       if (activeChatId === deleteChatId) {
         activeViewRevision.current += 1;
+      setViewRevision(activeViewRevision.current);
         messageLoadRevision.current += 1;
         activeChatRef.current = null;
         setActiveChatId(null);
@@ -422,6 +436,7 @@ export function ChatPage() {
       await apiDeleteAllChats();
       chatsLoadRevision.current += 1;
       activeViewRevision.current += 1;
+      setViewRevision(activeViewRevision.current);
       messageLoadRevision.current += 1;
       activeChatRef.current = null;
       setChats([]);
@@ -445,7 +460,7 @@ export function ChatPage() {
   }, [handleAuthError, showToast]);
   const handleSend = useCallback(
     async (content: string) => {
-      if (isSending || !content.trim()) return;
+      if (!content.trim()) return;
 
       if (!isAuthenticated) {
         setPendingMessage(content);
@@ -453,83 +468,126 @@ export function ChatPage() {
         return;
       }
 
+      const requestViewRevision = activeViewRevision.current;
+      // One reply at a time per chat screen.
+      if (replyStreams.current.has(requestViewRevision)) return;
+      const isRequestViewActive = () => activeViewRevision.current === requestViewRevision;
+
       setError(null);
       setComposerSeed(undefined);
 
-      const userMsg: NormalizedMessage = {
-        id: generateId(),
-        role: 'user',
-        content,
-      };
-
+      const userMsg: NormalizedMessage = { id: generateId(), role: 'user', content };
+      // The reply appears at once (with the thinking dots) and fills in as it is written.
+      const replyId = generateId();
+      const replyMsg: NormalizedMessage = { id: replyId, role: 'assistant', content: '', streaming: true };
       const requestChatId = activeChatRef.current;
-      const requestViewRevision = activeViewRevision.current;
-      const isRequestViewActive = () =>
-        activeViewRevision.current === requestViewRevision;
+      const updateReply = (change: Partial<NormalizedMessage>) =>
+        setMessages((prev) => prev.map((message) => (message.id === replyId ? { ...message, ...change } : message)));
+      const removeExchange = () =>
+        setMessages((prev) => prev.filter((message) => message.id !== userMsg.id && message.id !== replyId));
 
-      if (requestChatId) {
-        setMessages((prev) => [...prev, userMsg]);
-        setIsSending(true);
-        try {
-          const responseMsgs = await sendMessageToChat(requestChatId, content);
-          if (isRequestViewActive()) {
-            setMessages((prev) => [...prev, ...responseMsgs]);
-          }
-          loadChats(false);
-          // Keep the usage meter in the account menu current.
-          void refreshUser();
-        } catch (err) {
-          if (isAuthError(err)) {
-            // The session expired while the message was being sent. Keep the text so it is not
-            // lost, and ask the user to log in again.
-            handleAuthError(err);
+      const controller = new AbortController();
+      replyStreams.current.set(requestViewRevision, controller);
+      setStreamingViews((views) => [...views, requestViewRevision]);
+      setMessages((prev) => [...prev, userMsg, replyMsg]);
+
+      // New text is drawn at most every STREAM_RENDER_MS (a little less often for long replies),
+      // instead of re-rendering the formatted reply for every few words.
+      let text = '';
+      let renderTimer = 0;
+      const render = () => {
+        renderTimer = 0;
+        if (isRequestViewActive()) updateReply({ content: text });
+      };
+      let streamedChatId: string | null = requestChatId;
+
+      try {
+        const result = await streamReply({
+          chatId: requestChatId,
+          content,
+          signal: controller.signal,
+          onChatId: (chatId) => {
+            streamedChatId = chatId;
+          },
+          onDelta: (piece) => {
+            text += piece;
+            if (!renderTimer) {
+              renderTimer = window.setTimeout(render, text.length > 6000 ? STREAM_RENDER_MS * 3 : STREAM_RENDER_MS);
+            }
+          },
+        });
+        window.clearTimeout(renderTimer);
+
+        if (result.stopped) {
+          if (!isRequestViewActive()) return;
+          if (!text.trim()) {
+            // Stopped before the first word: nothing was saved, so the message goes back in the box.
+            removeExchange();
             seedComposer(content);
-            setAuthModal('login');
             return;
           }
-          if (isRequestViewActive()) {
-            setMessages((prev) => prev.filter((message) => message.id !== userMsg.id));
-            seedComposer(content);
-            setError(describeSendError(err));
+          // The server keeps the part written so far, so the chat continues from here.
+          updateReply({ content: text, streaming: false, stopped: true });
+          if (!requestChatId && streamedChatId) {
+            activeChatRef.current = streamedChatId;
+            setActiveChatId(streamedChatId);
           }
-        } finally {
-          setIsSending(false);
+          // The server saves the stopped reply a moment after the connection closes.
+          window.setTimeout(() => {
+            if (isRequestViewActive()) loadChats(false);
+          }, 800);
+          return;
         }
-      } else {
-        setMessages((prev) => [...prev, userMsg]);
-        setIsSending(true);
-        try {
-          const response = await sendMessageNew(content);
-          if (isRequestViewActive()) {
-            activeChatRef.current = response.chatId;
-            setActiveChatId(response.chatId);
-            // Keep the id of the message already on screen so it is not re-mounted, which lets the
-            // first reply animate like every later one.
-            const [serverUserMessage, ...serverReplies] = response.messages;
-            setMessages([{ ...serverUserMessage, id: userMsg.id }, ...serverReplies]);
+
+        if (isRequestViewActive()) {
+          if (!requestChatId) {
+            activeChatRef.current = result.chatId;
+            setActiveChatId(result.chatId);
           }
-          loadChats(false);
-          // Keep the usage meter in the account menu current.
-          void refreshUser();
-        } catch (err) {
-          if (isAuthError(err)) {
-            handleAuthError(err);
-            seedComposer(content);
-            setAuthModal('login');
-            return;
-          }
-          if (isRequestViewActive()) {
-            setError(describeSendError(err));
-            setMessages((prev) => prev.filter((message) => message.id !== userMsg.id));
-            seedComposer(content);
-          }
-        } finally {
-          setIsSending(false);
+          // Keep the ids already on screen so neither message is re-mounted.
+          setMessages((prev) =>
+            prev.map((message) =>
+              message.id === userMsg.id
+                ? { ...result.userMessage, id: userMsg.id }
+                : message.id === replyId
+                  ? { ...result.assistantMessage, id: replyId }
+                  : message,
+            ),
+          );
+        } else if (activeChatRef.current === result.chatId) {
+          // The user went to another chat and came back to this one while it was replying.
+          loadMessages(result.chatId);
         }
+        loadChats(false);
+        // Keep the usage meter in the account menu current.
+        void refreshUser();
+      } catch (err) {
+        window.clearTimeout(renderTimer);
+        if (isAuthError(err)) {
+          // The session expired. Keep the text so it is not lost, and ask the user to log in again.
+          handleAuthError(err);
+          seedComposer(content);
+          setAuthModal('login');
+          return;
+        }
+        if (isRequestViewActive()) {
+          // A failed reply is never saved: take it off the screen and put the message back in the box.
+          removeExchange();
+          seedComposer(content);
+          setError(describeSendError(err));
+        }
+      } finally {
+        replyStreams.current.delete(requestViewRevision);
+        setStreamingViews((views) => views.filter((view) => view !== requestViewRevision));
       }
     },
-    [isSending, isAuthenticated, loadChats, handleAuthError, seedComposer, refreshUser],
+    [isAuthenticated, loadChats, loadMessages, handleAuthError, seedComposer, refreshUser],
   );
+
+  // Stop button: ends the reply on the current screen, keeping what was written.
+  const handleStop = useCallback(() => {
+    replyStreams.current.get(activeViewRevision.current)?.abort();
+  }, []);
 
   const handleExampleClick = useCallback((text: string) => {
     seedComposer(text + ' ');
@@ -637,7 +695,7 @@ export function ChatPage() {
         <SettingsDialog
           user={user}
           chatCount={chats.length}
-          isSending={isSending}
+          isSending={isAnyReplyStreaming}
           onClose={closeSettings}
           onProfileSaved={(profile, message) => {
             // Keep fields the server does not send (for example the id). The age is taken from the
@@ -670,7 +728,8 @@ export function ChatPage() {
   const composer = (
     <MessageInput
       onSend={handleSend}
-      disabled={isSending || checkingSession}
+      onStop={handleStop}
+      disabled={checkingSession}
       isSending={isSending}
       seed={composerSeed}
     />

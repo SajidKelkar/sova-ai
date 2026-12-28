@@ -2,7 +2,7 @@ import Chat from "../models/chat.model.js";
 import Message from "../models/message.model.js";
 import User from "../models/user.model.js";
 import mongoose from "mongoose";
-import { generateAiResponse, describeAiError } from "../service/openRouterService.js";
+import { generateAiResponse, streamAiResponse, describeAiError, STREAM_MAX_MS } from "../service/openRouterService.js";
 import { updateSummaryIfNeeded } from "../service/summaryService.js";
 import { buildMessagesForAI } from "../utils/chatContext.js";
 import { redisClient } from "../config/redis.js";
@@ -12,15 +12,19 @@ import { acquireLock, releaseLock } from "../utils/chatLock.js";
 
 // At most this many unsummarized messages are loaded for the prompt.
 const MAX_HISTORY_MESSAGES = 60;
-// Longer than the slowest possible AI request, so a crashed request cannot block a chat for long.
-const SEND_LOCK_SECONDS = 120;
+const MAX_CONTENT_CHARS = 20000;
+// Longer than the slowest possible reply (a full stream plus saving it), so the lock never expires
+// while a reply is still being written, but a crashed request cannot block a chat for long.
+const SEND_LOCK_SECONDS = Math.ceil(STREAM_MAX_MS / 1000) + 60;
+// A comment line sent while the model is thinking, so proxies do not close a quiet connection.
+const STREAM_PING_MS = 15_000;
 
 export const getMessage = async (req,res) =>{
     try{
         const{chatId} = req.params;
 
         if(!chatId){
-            return res.status(409).json({
+            return res.status(400).json({
                 message: "chatId not provided"
             })
         }
@@ -60,230 +64,299 @@ export const getMessage = async (req,res) =>{
     }
 }
 
-const handleSendMessage = async (req,res) =>{
+// ---- Shared steps of sending a message ----
+
+/**
+ * Validates the request, finds (or prepares) the chat and builds the prompt.
+ * Returns { fail: { status, message } } when the request cannot be served.
+ */
+const prepareSend = async (req) => {
+    const { chatId } = req.params;
+    const { content, model } = req.body || {};
+    const normalizedContent = typeof content === "string" ? content.trim() : "";
+
+    if (!normalizedContent) {
+        return { fail: { status: 400, message: "content required" } };
+    }
+    if (normalizedContent.length > MAX_CONTENT_CHARS) {
+        return { fail: { status: 413, message: `content must be ${MAX_CONTENT_CHARS} characters or fewer` } };
+    }
+
     let chat;
     let isNewChat = false;
 
-    try{
-        const {chatId} = req.params;
-        const {content, model} = req.body || {};
-
-        const normalizedContent = typeof content === "string" ? content.trim() : "";
-
-        if(!normalizedContent){
-            return res.status(400).json({
-                message: "content required"
-            })
+    if (chatId) {
+        if (!mongoose.Types.ObjectId.isValid(chatId)) {
+            return { fail: { status: 400, message: "chat id not valid" } };
         }
-
-        if (normalizedContent.length > 20000) {
-            return res.status(413).json({
-                message: "content must be 20000 characters or fewer"
-            });
+        chat = await Chat.findOne({ _id: chatId, userId: req.user._id });
+        if (!chat) {
+            return { fail: { status: 404, message: "chat not found" } };
         }
-
-        if(chatId){ 
-            // chatId exists, chatId is provided in req.params
-            if(!mongoose.Types.ObjectId.isValid(chatId)){
-                return res.status(400).json({
-                    message: "chat id not valid"
-                })
-            }
-
-            chat = await Chat.findOne({
-                _id: chatId,
-                userId: req.user._id
-            })
-
-            if(!chat){
-                return res.status(404).json({
-                    message: "chat not found"
-                })
-            }
-        }else{
-            // new chat, no chatId is provided in req.params
-            if(typeof model !== "string" || !isAllowedModel(model.trim())){
-                return res.status(400).json({
-                    message: "model is missing or not enabled for this application"
-                })
-            }
-
-            chat = new Chat({
-                userId: req.user._id,
-                model: model.trim(),
-                topic: makeTopic(normalizedContent)
-            })
-
-            isNewChat = true;
+    } else {
+        if (typeof model !== "string" || !isAllowedModel(model.trim())) {
+            return { fail: { status: 400, message: "model is missing or not enabled for this application" } };
         }
-
-        // A chat created with a model that is no longer enabled keeps working on the default model.
-        const modelToUse = resolveChatModel(chat.model);
-
-        let oldMessages = [];
-
-        if (!isNewChat) {
-            const totalMessages = await Message.countDocuments({
-                chatId: chat._id,
-                userId: req.user._id
-            });
-
-            const startIndex = Math.max(
-                chat.summarizedTillMessageNumber,
-                totalMessages - MAX_HISTORY_MESSAGES
-            );
-
-            oldMessages = await Message.find({
-                chatId: chat._id,
-                userId: req.user._id
-            })
-              .sort({ createdAt: 1, _id: 1 })
-              .skip(startIndex)
-              .select("role content")
-              .lean();
-        }
-
-        const messagesForAI = buildMessagesForAI({
-            chat,
-            oldMessages,
-            currentMessage: normalizedContent,
-            preferences: req.user.preferences,
+        // Not saved yet: a new chat is stored together with its first reply, so a failed reply
+        // never leaves an empty chat behind.
+        chat = new Chat({
+            userId: req.user._id,
+            model: model.trim(),
+            topic: makeTopic(normalizedContent)
         });
+        isNewChat = true;
+    }
 
-        let aiResponse;
+    // A chat created with a model that is no longer enabled keeps working on the default model.
+    const modelToUse = resolveChatModel(chat.model);
 
-        try {
-            aiResponse = await generateAiResponse({
-                model: modelToUse,
-                messages: messagesForAI,
-            });
-        } catch (error) {
-            console.error(
-                "AI response generation failed:",
-                error instanceof Error ? `${error.name}: ${error.message}` : "Unknown OpenRouter error"
-            );
-
-            const { status, message } = describeAiError(error);
-
-            return res.status(status).json({ message });
+    let oldMessages = [];
+    if (!isNewChat) {
+        const totalMessages = await Message.countDocuments({ chatId: chat._id, userId: req.user._id });
+        // Only messages that are not in the summary yet, and at most the latest MAX_HISTORY_MESSAGES.
+        const wanted = Math.min(MAX_HISTORY_MESSAGES, totalMessages - (chat.summarizedTillMessageNumber || 0));
+        if (wanted > 0) {
+            // Newest first with a limit (uses the chatId+createdAt index), then back into order.
+            // Cheaper than skipping over every older message.
+            oldMessages = (
+                await Message.find({ chatId: chat._id, userId: req.user._id })
+                    .sort({ createdAt: -1, _id: -1 })
+                    .limit(wanted)
+                    .select("role content")
+                    .lean()
+            ).reverse();
         }
+    }
 
-        const { aiReply, usage } = aiResponse;
+    const messagesForAI = buildMessagesForAI({
+        chat,
+        oldMessages,
+        currentMessage: normalizedContent,
+        preferences: req.user.preferences,
+    });
 
-        const session = await mongoose.startSession();
-        let committedResult;
+    return { chat, isNewChat, modelToUse, content: normalizedContent, messagesForAI };
+};
 
-        try {
-            committedResult = await session.withTransaction(async () => {
-                if (isNewChat) {
-                    await chat.save({ session });
+/**
+ * Stores the user's message and the reply in one transaction and counts the tokens.
+ * Returns the saved messages, the chat's title and the user's new token total.
+ */
+const saveExchange = async (req, { chat, isNewChat, modelToUse, content }, { aiReply, usage }) => {
+    const session = await mongoose.startSession();
+    let committed;
+
+    try {
+        committed = await session.withTransaction(async () => {
+            if (isNewChat) {
+                await chat.save({ session });
+            }
+
+            const [userMessage, assistantMessage] = await Message.create([
+                { userId: req.user._id, chatId: chat._id, role: "user", content },
+                { userId: req.user._id, chatId: chat._id, role: "assistant", content: aiReply, usage }
+            ], { session, ordered: true });
+
+            const chatUpdate = {
+                $inc: {
+                    messageCount: 2,
+                    "usage.promptTokens": usage.promptTokens,
+                    "usage.completionTokens": usage.completionTokens,
+                    "usage.totalTokens": usage.totalTokens
                 }
+            };
 
-                const [userMessage, assistantMessage] = await Message.create([
-                    {
-                        userId: req.user._id,
-                        chatId: chat._id,
-                        role: "user",
-                        content: normalizedContent
-                    },
-                    {
-                        userId: req.user._id,
-                        chatId: chat._id,
-                        role: "assistant",
-                        content: aiReply,
-                        usage
-                    }
-                ],{ session, ordered: true });
+            // The chat keeps the model it was created with (for example the "openrouter/free"
+            // router) instead of being pinned to whichever model happened to answer.
+            const chatSet = {};
+            if (modelToUse !== chat.model) chatSet.model = modelToUse;
+            if (chat.topic === "New Chat") chatSet.topic = makeTopic(content);
+            if (Object.keys(chatSet).length > 0) chatUpdate.$set = chatSet;
 
-                const chatUpdate = {
+            const chatResult = await Chat.updateOne(
+                { _id: chat._id, userId: req.user._id },
+                chatUpdate,
+                { session }
+            );
+            if (chatResult.matchedCount !== 1) {
+                throw new Error("Chat no longer exists");
+            }
+
+            const updatedUser = await User.findByIdAndUpdate(
+                req.user._id,
+                {
                     $inc: {
-                        messageCount: 2,
-                        "usage.promptTokens": usage.promptTokens,
-                        "usage.completionTokens": usage.completionTokens,
-                        "usage.totalTokens": usage.totalTokens
+                        "usage.tokenUsed": usage.totalTokens,
+                        "usage.totalTokenUsed": usage.totalTokens
                     }
-                };
-
-                // The chat keeps the model it was created with (for example the "openrouter/free"
-                // router) instead of being pinned to whichever model happened to answer.
-                const chatSet = {};
-
-                if (modelToUse !== chat.model) {
-                    chatSet.model = modelToUse;
-                }
-
-                if (chat.topic === "New Chat") {
-                    chatSet.topic = makeTopic(normalizedContent);
-                }
-
-                if (Object.keys(chatSet).length > 0) {
-                    chatUpdate.$set = chatSet;
-                }
-
-                const chatResult = await Chat.updateOne(
-                    { _id: chat._id, userId: req.user._id },
-                    chatUpdate,
-                    { session }
-                );
-
-                if (chatResult.matchedCount !== 1) {
-                    throw new Error("Chat no longer exists");
-                }
-
-                const updatedUser = await User.findByIdAndUpdate(
-                    req.user._id,
-                    {
-                        $inc: {
-                            "usage.tokenUsed": usage.totalTokens,
-                            "usage.totalTokenUsed": usage.totalTokens
-                        }
-                    },
-                    { returnDocument: "after", session }
-                );
-
-                if (!updatedUser) {
-                    throw new Error("User no longer exists");
-                }
-
-                return {
-                    userMessage,
-                    assistantMessage,
-                    tokenUsed: updatedUser.usage.tokenUsed
-                };
-            });
-        } finally {
-            try {
-                await session.endSession();
-            } catch (error) {
-                console.error("MongoDB session cleanup failed:", error);
-            }
-        }
-
-        let tokenUsed = committedResult.tokenUsed;
-
-        try {
-            tokenUsed = await redisClient.incrBy(
-                req.tokenUsageKey,
-                usage.totalTokens
+                },
+                { returnDocument: "after", session }
             );
+            if (!updatedUser) {
+                throw new Error("User no longer exists");
+            }
+
+            return {
+                userMessage,
+                assistantMessage,
+                topic: chatSet.topic ?? chat.topic,
+                tokenUsed: updatedUser.usage.tokenUsed
+            };
+        });
+    } finally {
+        try {
+            await session.endSession();
         } catch (error) {
-            console.error("Redis token usage update failed after message commit:", error);
+            console.error("MongoDB session cleanup failed:", error);
+        }
+    }
+
+    // Redis holds the fast copy of the usage counter that the token-limit check reads.
+    let tokenUsed = committed.tokenUsed;
+    try {
+        tokenUsed = await redisClient.incrBy(req.tokenUsageKey, usage.totalTokens);
+    } catch (error) {
+        console.error("Redis token usage update failed after message commit:", error);
+    }
+
+    return { ...committed, tokenUsed };
+};
+
+// The body of a successful reply: the same fields for the JSON answer and the stream's "done" event.
+const replyPayload = (req, prepared, saved, { aiReply, usage }) => ({
+    message: "Message sent successfully",
+    chatId: prepared.chat._id,
+    topic: saved.topic,
+    reply: aiReply,
+    usage,
+    tokenUsed: saved.tokenUsed,
+    tokenLimit: req.user.usage.tokenLimit,
+    userMessage: saved.userMessage,
+    assistantMessage: saved.assistantMessage
+});
+
+const summarizeLater = (chatId) => {
+    updateSummaryIfNeeded(chatId).catch((error) => {
+        console.log("Summary update error:", error);
+    });
+};
+
+const logAiFailure = (error) => {
+    console.error(
+        "AI response generation failed:",
+        error instanceof Error ? `${error.name}: ${error.message}` : "Unknown OpenRouter error"
+    );
+};
+
+// Browsers that can show the reply while it is written ask for a stream with this header.
+// Everything else (older pages, scripts, tests) gets the complete reply as JSON, as before.
+const wantsStream = (req) => /\btext\/event-stream\b/.test(req.get("accept") || "");
+
+// ---- Complete reply as JSON ----
+
+const sendJsonReply = async (req, res, prepared) => {
+    let result;
+    try {
+        result = await generateAiResponse({ model: prepared.modelToUse, messages: prepared.messagesForAI });
+    } catch (error) {
+        logAiFailure(error);
+        const { status, message } = describeAiError(error);
+        return res.status(status).json({ message });
+    }
+
+    const saved = await saveExchange(req, prepared, result);
+    res.status(201).json(replyPayload(req, prepared, saved, result));
+    summarizeLater(prepared.chat._id);
+};
+
+// ---- Streamed reply (Server-Sent Events) ----
+// Events, each a JSON object:
+//   meta  { chatId, isNewChat }   right away
+//   delta { t }                    each new piece of the reply
+//   done  { ...replyPayload, stopped }  after the reply was saved
+//   error { status, message }      the reply failed; nothing was saved
+// If the user presses Stop (closes the connection), the part written so far is saved, so the chat
+// history matches what they saw. A reply stopped before any text arrived is not saved at all.
+
+const sendStreamedReply = async (req, res, prepared) => {
+    res.status(200).set({
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+        // Tells nginx-style proxies not to buffer the stream.
+        "X-Accel-Buffering": "no"
+    });
+    res.flushHeaders();
+
+    const isOpen = () => !res.writableEnded && !res.destroyed;
+    const send = (event, data) => {
+        if (isOpen()) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+    const ping = setInterval(() => {
+        if (isOpen()) res.write(": ping\n\n");
+    }, STREAM_PING_MS);
+
+    const stop = new AbortController();
+    const onClose = () => {
+        if (!res.writableFinished) stop.abort();
+    };
+    res.on("close", onClose);
+
+    const finish = () => {
+        clearInterval(ping);
+        res.off("close", onClose);
+        if (isOpen()) res.end();
+    };
+
+    try {
+        send("meta", { chatId: prepared.chat._id, isNewChat: prepared.isNewChat });
+
+        let result;
+        try {
+            result = await streamAiResponse({
+                model: prepared.modelToUse,
+                messages: prepared.messagesForAI,
+                signal: stop.signal,
+                onDelta: (piece) => send("delta", { t: piece })
+            });
+        } catch (error) {
+            logAiFailure(error);
+            send("error", describeAiError(error));
+            return;
         }
 
-        res.status(201).json({
-            message: "Message sent successfully",
-            chatId: chat._id,
-            reply: aiReply,
-            usage,
-            tokenUsed,
-            tokenLimit: req.user.usage.tokenLimit,
-            userMessage: committedResult.userMessage,
-            assistantMessage: committedResult.assistantMessage
-        })
+        if (result.stopped && !result.aiReply.trim()) {
+            return; // Stopped before the first word: nothing to keep.
+        }
 
-        updateSummaryIfNeeded(chat._id).catch((error) => {
-            console.log("Summary update error:", error);
-        });
+        let saved;
+        try {
+            saved = await saveExchange(req, prepared, result);
+        } catch (error) {
+            console.error("Saving the streamed reply failed:", error);
+            send("error", { status: 500, message: "Your reply could not be saved. Please try again." });
+            return;
+        }
+
+        send("done", { ...replyPayload(req, prepared, saved, result), stopped: result.stopped });
+        summarizeLater(prepared.chat._id);
+    } finally {
+        finish();
+    }
+};
+
+const handleSendMessage = async (req,res) =>{
+    try{
+        const prepared = await prepareSend(req);
+        if (prepared.fail) {
+            return res.status(prepared.fail.status).json({ message: prepared.fail.message });
+        }
+
+        if (wantsStream(req)) {
+            await sendStreamedReply(req, res, prepared);
+        } else {
+            await sendJsonReply(req, res, prepared);
+        }
     }catch(err){
         console.log(err);
 
@@ -291,6 +364,8 @@ const handleSendMessage = async (req,res) =>{
             res.status(500).json({
                 message: "Internal server error"
             })
+        } else if (!res.writableEnded) {
+            res.end();
         }
     }
 }

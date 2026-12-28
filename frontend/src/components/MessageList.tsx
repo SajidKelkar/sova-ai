@@ -39,21 +39,14 @@ export function MessageList({
   const endRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const previousMessageIds = useRef(new Set(messages.map((message) => message.id)));
+  // Starts at 0 so a list that mounts with a loaded conversation counts as a bulk load and opens at the end.
   const previousMessageCount = useRef(0);
   // Whether the user was at the bottom before the newest content appeared. It is tracked on
-  // scroll, because measuring after the new message rendered always looks "far from the bottom".
+  // scroll, because measuring after the new content rendered always looks "far from the bottom".
   const followLatest = useRef(true);
-  const [enteringMessageId, setEnteringMessageId] = useState<string | null>(null);
-  const [typingMessageId, setTypingMessageId] = useState<string | null>(null);
+  // Messages that just arrived (the one you sent and the reply that starts) slide in.
+  const [enteringIds, setEnteringIds] = useState<ReadonlySet<string>>(() => new Set());
   const [showJumpButton, setShowJumpButton] = useState(false);
-
-  const keepAtBottomWhileTyping = useCallback(() => {
-    window.requestAnimationFrame(() => {
-      const list = listRef.current;
-      if (!list || list.scrollHeight - list.scrollTop - list.clientHeight > 140) return;
-      list.scrollTop = list.scrollHeight;
-    });
-  }, []);
 
   const handleScroll = useCallback(() => {
     const list = listRef.current;
@@ -71,34 +64,33 @@ export function MessageList({
   }, []);
 
   useLayoutEffect(() => {
-    const addedMessages = messages.filter(
-      (message) => !previousMessageIds.current.has(message.id),
-    );
-    const newMessage = addedMessages.length === 1 ? addedMessages[0] : null;
-
-    setEnteringMessageId(newMessage?.id ?? null);
-    setTypingMessageId(
-      newMessage?.role === 'assistant' ? newMessage.id : null,
-    );
-
+    const added = messages.filter((message) => !previousMessageIds.current.has(message.id));
+    // A whole conversation being opened is not animated, only a few new messages.
+    setEnteringIds(added.length > 0 && added.length <= 2 ? new Set(added.map((m) => m.id)) : new Set());
     previousMessageIds.current = new Set(messages.map((message) => message.id));
   }, [messages]);
 
   useEffect(() => {
+    const list = listRef.current;
     const addedCount = messages.length - previousMessageCount.current;
+    const added = addedCount > 0 ? messages.slice(-addedCount) : [];
     previousMessageCount.current = messages.length;
 
     // Opening a saved conversation adds many messages at once. Always jump to its end.
     const isBulkLoad = addedCount > 2;
-    // After the user sends something they expect to see it.
-    const lastIsUserMessage = messages[messages.length - 1]?.role === 'user';
+    // After the user sends something they expect to see it, wherever they were.
+    const userJustSent = added.some((message) => message.role === 'user');
 
-    if (isBulkLoad || lastIsUserMessage || followLatest.current) {
-      endRef.current?.scrollIntoView({
-        behavior: isBulkLoad ? 'auto' : 'smooth',
-        block: 'nearest',
-      });
+    if (isBulkLoad || userJustSent) {
+      endRef.current?.scrollIntoView({ behavior: isBulkLoad ? 'auto' : 'smooth', block: 'nearest' });
       followLatest.current = true;
+      setShowJumpButton(false);
+    } else if (addedCount === 0 && followLatest.current && list) {
+      // The reply grew while being written. Follow it instantly: a smooth scroll restarted on
+      // every new piece of text would stutter.
+      list.scrollTop = list.scrollHeight;
+    } else if (followLatest.current) {
+      endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       setShowJumpButton(false);
     } else if (addedCount > 0) {
       // The user is reading earlier messages. Do not pull the view away; point to the new reply.
@@ -108,8 +100,11 @@ export function MessageList({
 
   const lastMessage = messages[messages.length - 1];
   const showFollowUps =
-    !!onFollowUp && !isLoadingResponse && !errorMessage && lastMessage?.role === 'assistant';
-
+    !!onFollowUp &&
+    !isLoadingResponse &&
+    !errorMessage &&
+    lastMessage?.role === 'assistant' &&
+    !lastMessage.streaming;
   return (
     <div className="relative flex min-h-0 w-full min-w-0 flex-1 flex-col">
       <div
@@ -122,24 +117,16 @@ export function MessageList({
             <MessageBubble
               key={msg.id}
               message={msg}
-              className={msg.id === enteringMessageId ? 'message-enter' : undefined}
-              isTyping={msg.id === typingMessageId}
-              onTypingProgress={keepAtBottomWhileTyping}
+              className={enteringIds.has(msg.id) ? 'message-enter' : undefined}
               onQuote={onQuote}
               onReuse={onReuse}
             />
           ))}
 
-          {isLoadingResponse && (
-            <MessageBubble message={{ role: 'assistant', content: '', loading: true }} />
-          )}
-
           {showFollowUps && (
             <div
               key={lastMessage.id}
               className="fade-up flex flex-wrap gap-2 px-4 pb-2 pt-1 sm:px-6"
-              // A freshly typed reply finishes revealing after ~2s, so the buttons wait for it.
-              style={{ animationDelay: lastMessage.id === typingMessageId ? '1900ms' : '0ms' }}
               aria-label="Follow-up suggestions"
               role="group"
             >

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowUp, Loader2, Mic } from 'lucide-react';
+import { ArrowUp, Mic, Square } from 'lucide-react';
 import { useToast } from '@/context/ToastContext';
 import { IS_TOUCH_DEVICE } from '@/lib/platform';
 
@@ -45,7 +45,11 @@ export interface ComposerSeed {
 
 interface MessageInputProps {
   onSend: (content: string) => void;
+  /** Stops the reply that is being written. */
+  onStop?: () => void;
+  /** Sending is not possible right now (for example while the session is being checked). */
   disabled: boolean;
+  /** A reply is being written. You can keep typing; the send button turns into Stop. */
   isSending: boolean;
   seed?: ComposerSeed;
 }
@@ -91,6 +95,7 @@ const SpeechRecognitionImpl: SpeechRecognitionConstructor | undefined =
 
 export function MessageInput({
   onSend,
+  onStop,
   disabled,
   isSending,
   seed,
@@ -156,13 +161,11 @@ export function MessageInput({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // The box is disabled while a reply is generated, which drops focus. Put it back when the
-  // reply arrives, but only on devices with a precise pointer so phones do not pop the keyboard.
+  // When a reply finishes (or was stopped with the Stop button, which takes focus), put the cursor
+  // back in the box, but only on devices with a precise pointer so phones do not pop the keyboard.
   useEffect(() => {
-    if (wasSending.current && !isSending) {
-      if (!IS_TOUCH_DEVICE) {
-        textareaRef.current?.focus();
-      }
+    if (wasSending.current && !isSending && !IS_TOUCH_DEVICE) {
+      textareaRef.current?.focus({ preventScroll: true });
     }
     wasSending.current = isSending;
   }, [isSending]);
@@ -254,7 +257,7 @@ export function MessageInput({
 
   const handleSend = () => {
     const trimmed = text.trim();
-    if (!trimmed || disabled) return;
+    if (!trimmed || disabled || isSending) return;
     stopListening();
     writeStored(LAST_SENT_KEY, trimmed);
     // Clear the saved draft right away. When the first message is sent, this box is replaced by a
@@ -286,7 +289,7 @@ export function MessageInput({
     }
   };
 
-  const canSend = text.trim().length > 0 && !disabled;
+  const canSend = text.trim().length > 0 && !disabled && !isSending;
   const showCounter = text.length >= COUNTER_THRESHOLD;
 
   return (
@@ -300,7 +303,6 @@ export function MessageInput({
               setText(event.target.value);
             }}
             onKeyDown={handleKeyDown}
-            disabled={isSending}
             maxLength={MAX_LENGTH}
             rows={1}
             placeholder={listening ? 'Listening…' : 'Message Sova'}
@@ -331,19 +333,27 @@ export function MessageInput({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={handleSend}
-            disabled={!canSend}
-            className="send-button flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full"
-            aria-label={isSending ? 'Sending message' : 'Send message'}
-          >
-            {isSending ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
+          {isSending && onStop ? (
+            <button
+              type="button"
+              onClick={onStop}
+              className="send-button stop-button flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full"
+              aria-label="Stop replying"
+              title="Stop"
+            >
+              <Square className="h-3.5 w-3.5" fill="currentColor" strokeWidth={0} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleSend}
+              disabled={!canSend}
+              className="send-button flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full"
+              aria-label="Send message"
+            >
               <ArrowUp className="h-5 w-5" strokeWidth={2.4} />
-            )}
-          </button>
+            </button>
+          )}
           </div>
         </div>
 

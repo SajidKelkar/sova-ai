@@ -211,6 +211,21 @@ html[data-text-size='large'] .user-message {
       animation: typing-caret-blink 900ms steps(2, start) infinite;
     }
 
+  /* While a reply is written, the caret sits right after the last word (end of the last paragraph,
+     list item or heading) instead of on a line of its own. */
+  .is-streaming .markdown-body > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+  .is-streaming .markdown-body > :is(ul, ol):last-child > li:last-child::after,
+  .is-streaming .markdown-body > blockquote:last-child > p:last-child::after {
+    content: '';
+    display: inline-block;
+    width: 2px;
+    height: 1em;
+    margin-left: 2px;
+    vertical-align: -0.12em;
+    border-radius: 1px;
+    background: currentColor;
+    animation: typing-caret-blink 900ms steps(2, start) infinite;
+  }
   @keyframes typing-caret-blink {
     to {
       visibility: hidden;

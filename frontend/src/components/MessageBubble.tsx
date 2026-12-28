@@ -6,11 +6,8 @@ import type { NormalizedMessage } from '@/api/message';
 import { BrandMark } from './BrandMark';
 
 interface MessageBubbleProps {
-  message: NormalizedMessage | { role: 'assistant'; content: ''; loading?: boolean };
-  isLast?: boolean;
+  message: NormalizedMessage;
   className?: string;
-  isTyping?: boolean;
-  onTypingProgress?: () => void;
   /** Puts a quote of this reply into the message box, so the user can reply to part of it. */
   onQuote?: (text: string) => void;
   /** Puts this message back into the message box so it can be edited and sent again. */
@@ -48,65 +45,19 @@ const userActionClass =
 export const MessageBubble = memo(function MessageBubble({
   message,
   className,
-  isTyping = false,
-  onTypingProgress,
   onQuote,
   onReuse,
 }: MessageBubbleProps) {
   const [copied, setCopied] = useState(false);
   const [speaking, setSpeaking] = useState(false);
-  const typingProgressCallback = useRef(onTypingProgress);
-  typingProgressCallback.current = onTypingProgress;
   const isSpeakingRef = useRef(false);
-  const [typingProgress, setTypingProgress] = useState<{
-    messageId: string;
-    visibleCharacters: number;
-  } | null>(null);
 
-  const characters = useMemo(() => Array.from(message.content), [message.content]);
   const isUser = message.role === 'user';
-  const isLoading = 'loading' in message && message.loading;
-  const messageId = 'id' in message ? message.id : 'loading';
-  const createdAt = 'createdAt' in message ? message.createdAt : undefined;
-  const timeLabel = useMemo(() => formatTime(createdAt), [createdAt]);
-
-  const visibleCharacters =
-    isTyping && typingProgress && typingProgress.messageId === messageId
-      ? typingProgress.visibleCharacters
-      : isTyping
-        ? 0
-        : characters.length;
-
-  const visibleContent = characters.slice(0, visibleCharacters).join('');
-
-  useEffect(() => {
-    if (!isTyping) return;
-
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      setTypingProgress({
-        messageId,
-        visibleCharacters: characters.length,
-      });
-      return;
-    }
-
-    let visible = 0;
-    const duration = Math.min(1800, Math.max(360, characters.length * 2.2));
-    const steps = Math.min(75, Math.max(15, Math.ceil(duration / 24)));
-    const step = Math.max(1, Math.ceil(characters.length / steps));
-
-    const intervalId = window.setInterval(() => {
-      visible = Math.min(visible + step, characters.length);
-      setTypingProgress({ messageId, visibleCharacters: visible });
-      typingProgressCallback.current?.();
-
-      if (visible >= characters.length) {
-        window.clearInterval(intervalId);
-      }
-    }, duration / steps);
-
-    return () => window.clearInterval(intervalId);
-  }, [characters.length, isTyping, messageId]);
+  // A reply that is still being written: the thinking dots until the first words arrive, then the
+  // text with a caret. Copy, Quote and Read aloud appear once it is complete.
+  const isStreaming = Boolean(message.streaming);
+  const isWaitingForFirstWords = isStreaming && !message.content;
+  const timeLabel = useMemo(() => formatTime(message.createdAt), [message.createdAt]);
 
   // Stop reading aloud if this message disappears (for example when switching chats).
   useEffect(
@@ -157,9 +108,9 @@ export const MessageBubble = memo(function MessageBubble({
     window.speechSynthesis.speak(utterance);
   }, [message.content]);
 
-  if (isLoading) {
+  if (isWaitingForFirstWords) {
     return (
-      <div className="conversation-message px-4 py-5 sm:px-6">
+      <div className={`conversation-message px-4 py-5 sm:px-6 ${className || ''}`} data-streaming="true">
         <div className="mx-auto max-w-4xl">
           <div className="mb-3 flex items-center gap-2">
             <BrandMark className="h-6 w-6 rounded-lg shadow-sm ring-1 ring-black/5 dark:ring-white/10" />
@@ -174,7 +125,11 @@ export const MessageBubble = memo(function MessageBubble({
   }
 
   return (
-    <div className={`conversation-message group px-4 py-4 sm:px-6 ${className || ''}`}>
+    <div
+      className={`conversation-message group px-4 py-4 sm:px-6 ${className || ''}`}
+      // Marks a reply that is still being written (also used by the tests).
+      data-streaming={isStreaming ? 'true' : undefined}
+    >
       <div className="mx-auto max-w-4xl">
         {isUser ? (
           <div className="flex items-center justify-end gap-0.5">
@@ -214,18 +169,25 @@ export const MessageBubble = memo(function MessageBubble({
               )}
             </div>
 
-            <div className="assistant-message-content min-w-0 text-[15px] leading-[1.8] text-gray-800 dark:text-gray-200">
-              {visibleContent && (
-              <Suspense fallback={<div className="whitespace-pre-wrap">{visibleContent}</div>}>
-                <LazyMarkdownRenderer content={visibleContent} highlight={visibleCharacters >= characters.length} />
-              </Suspense>
-            )}
-              {isTyping && visibleCharacters < characters.length && (
-                <span className="typing-caret" aria-hidden="true" />
+            <div
+              className={`assistant-message-content min-w-0 text-[15px] leading-[1.8] text-gray-800 dark:text-gray-200 ${
+                isStreaming ? 'is-streaming' : ''
+              }`}
+            >
+              {message.content && (
+                <Suspense fallback={<div className="whitespace-pre-wrap">{message.content}</div>}>
+                  {/* Code colouring is the slow part, so it waits until the reply is complete. */}
+                  <LazyMarkdownRenderer content={message.content} highlight={!isStreaming} />
+                </Suspense>
               )}
+
             </div>
 
-            {message.content && (
+            {message.stopped && !isStreaming && (
+              <p className="mt-1.5 text-[12px] italic text-gray-400 dark:text-gray-500">Stopped</p>
+            )}
+
+            {message.content && !isStreaming && (
               <div className="mt-2 flex flex-wrap items-center gap-1 sm:opacity-0 sm:transition-opacity sm:group-hover:opacity-100 sm:focus-within:opacity-100">
                 <button
                   type="button"

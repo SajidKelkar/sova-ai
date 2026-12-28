@@ -64,25 +64,54 @@ redisClient.multi = () => {
 if (!useRealAi) {
     const { default: openRouter } = await load("src/config/openRouter.js");
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-    openRouter.chat.send = async ({ chatRequest }) => {
+    // Waits like a real model, but gives up at once when the request is aborted (Stop button).
+    const wait = (ms, signal) => new Promise((resolve, reject) => {
+        if (signal?.aborted) return reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+        const t = setTimeout(resolve, ms);
+        signal?.addEventListener("abort", () => { clearTimeout(t); reject(Object.assign(new Error("aborted"), { name: "AbortError" })); }, { once: true });
+    });
+    const usage = { promptTokens: 40, completionTokens: 60, totalTokens: 100 };
+    // Triggers in the user's message: fail, slow (8 s), veryslow (28 s), show-system,
+    // stream-fail (fails after some text), longreply (a long, slowly streamed answer).
+    const mockReply = (chatRequest) => {
         const last = chatRequest.messages.at(-1).content;
-        const reply = (content) => ({
-            model: "mock/sova-test-model",
-            choices: [{ message: { content } }],
-            usage: { promptTokens: 40, completionTokens: 60, totalTokens: 100 },
-        });
-        if (/^Summarize the above conversation/.test(last)) return reply("Mock summary of the earlier conversation.");
-        if (/show-system/.test(last)) return reply("SYSTEM>>" + chatRequest.messages[0].content);
-        await sleep(/veryslow/i.test(last) ? 28000 : /slow/i.test(last) ? 8000 : 1200);
-        if (/fail/i.test(last)) throw Object.assign(new Error("mock outage"), { statusCode: 503 });
+        if (/^Summarize the above conversation/.test(last)) return "Mock summary of the earlier conversation.";
+        if (/show-system/.test(last)) return "SYSTEM>>" + chatRequest.messages[0].content;
         const history = chatRequest.messages.filter((m) => m.role !== "system").length;
-        return reply(
+        const longPart = /longreply/i.test(last)
+            ? Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1}: this is a long streamed answer used to test scrolling and the Stop button.`).join("\n\n") + "\n\n"
+            : "";
+        return (
             `**Mock reply** (no real AI key set). You said:\n\n> ${last.slice(0, 200)}\n\n` +
-            `Messages in context: ${history}\n\n` +
+            `Messages in context: ${history}\n\n` + longPart +
             "```js\nfunction greet(name) {\n  return `Hello, ${name}!`;\n}\n```\n\n" +
             "| Feature | Status |\n|---|---|\n| Markdown | ok |\n| Code | ok |\n\n" +
-            "Tip: type a message containing `fail` to test the error path, or `slow` for an 8-second reply.",
+            "Tip: type a message containing `fail` to test the error path, or `slow` for an 8-second reply."
         );
+    };
+    openRouter.chat.send = async ({ chatRequest }, options = {}) => {
+        const signal = options.signal;
+        const last = chatRequest.messages.at(-1).content;
+        const isSummary = /^Summarize the above conversation/.test(last);
+        if (!isSummary && !/show-system/.test(last)) {
+            await wait(/veryslow/i.test(last) ? 28000 : /slow/i.test(last) ? 8000 : 1200, signal);
+            if (/fail/i.test(last) && !/stream-fail/i.test(last)) throw Object.assign(new Error("mock outage"), { statusCode: 503 });
+        }
+        const content = mockReply(chatRequest);
+        if (!chatRequest.stream) {
+            return { model: "mock/sova-test-model", choices: [{ message: { content } }], usage };
+        }
+        // Streaming: a few words at a time, like a real model.
+        const pieces = content.match(/\S+\s*|\s+/g) || [content];
+        const delay = /longreply/i.test(last) ? 60 : 12;
+        return (async function* () {
+            for (let i = 0; i < pieces.length; i += 3) {
+                await wait(delay, signal);
+                if (/stream-fail/i.test(last) && i >= 9) throw Object.assign(new Error("mock mid-stream outage"), { statusCode: 503 });
+                yield { id: "mock", model: "mock/sova-test-model", choices: [{ index: 0, delta: { content: pieces.slice(i, i + 3).join("") }, finishReason: null }] };
+            }
+            yield { id: "mock", model: "mock/sova-test-model", choices: [{ index: 0, delta: {}, finishReason: "stop" }], usage };
+        })();
     };
 }
 

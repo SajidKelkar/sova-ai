@@ -1,10 +1,6 @@
-import { apiRequest } from './client';
+import { ApiError, apiRequest, postEventStream, type StreamEvent } from './client';
 import { DEFAULT_MODEL } from './config';
 import { generateId } from '@/lib/id';
-
-// The AI can take a while to answer (free models and server cold starts), so sending
-// a message waits longer than ordinary requests.
-const SEND_MESSAGE_TIMEOUT_MS = 100_000;
 
 export interface RawMessage {
   _id?: string;
@@ -24,6 +20,10 @@ export interface NormalizedMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
   createdAt?: string;
+  /** The reply is still being written (shown with a caret, no action buttons yet). */
+  streaming?: boolean;
+  /** The user pressed Stop; the reply holds what was written until then. */
+  stopped?: boolean;
 }
 
 function normalizeRole(
@@ -156,137 +156,134 @@ export function getMessages(chatId: string) {
   );
 }
 
-export function sendMessageToChat(
-  chatId: string,
-  content: string,
-) {
-  return apiRequest<unknown>(
-    `/api/message/${chatId}`,
-    {
-      method: 'POST',
-      body: {
-        content,
-      },
-      timeoutMs: SEND_MESSAGE_TIMEOUT_MS,
-    },
-  ).then((data) => {
-    if (
-      data &&
-      typeof data === 'object' &&
-      !Array.isArray(data)
-    ) {
-      const obj =
-        data as Record<string, unknown>;
+// A sleeping free-tier server can need up to a minute before it answers at all.
+const STREAM_CONNECT_TIMEOUT_MS = 100_000;
+// The server sends a keep-alive every 15 s, so a minute of silence means the connection is gone.
+const STREAM_IDLE_TIMEOUT_MS = 60_000;
+// Right after Stop, the server spends a moment saving the partial reply and the chat is still
+// locked. A message sent in that moment waits briefly and tries again instead of failing.
+const LOCKED_RETRIES = 3;
+const LOCKED_RETRY_DELAY_MS = 700;
 
-      /*
-       * Backend returns:
-       *
-       * {
-       *   message: "Message sent successfully",
-       *   chatId: "...",
-       *   reply: "AI response",
-       *   usage: {...},
-       *   tokenUsed: ...,
-       *   tokenLimit: ...,
-       *   userMessage: {...},
-       *   assistantMessage: {...}
-       * }
-       */
-
-      if (
-        obj.assistantMessage &&
-        typeof obj.assistantMessage === 'object'
-      ) {
-        return [normalizeAssistantMessage(obj.assistantMessage as RawMessage)];
-      }
-
-      // Fallback if backend returns a direct reply
-      if (obj.reply) {
-        return [
-          normalizeAssistantMessage({
-            id: generateId(),
-            role: 'assistant',
-            content: String(obj.reply),
-          }),
-        ];
-      }
-
-      // Fallback for array-based responses
-      const arr =
-        extractMessageArray(data);
-
-      if (arr.length > 0) {
-        const assistantMessages = arr
-          .map(normalizeMessage)
-          .filter(
-            (message) =>
-              message.role === 'assistant' && message.content.trim().length > 0,
-          );
-        if (assistantMessages.length > 0) {
-          return assistantMessages;
-        }
-      }
-    }
-
-    throw new Error('The server returned no assistant reply.');
-  });
+export interface StreamReplyOptions {
+  /** The open chat, or null to start a new one. */
+  chatId: string | null;
+  content: string;
+  model?: string;
+  signal: AbortSignal;
+  /** The id of the chat the reply belongs to, as soon as the server knows it. */
+  onChatId?: (chatId: string) => void;
+  /** Each new piece of the reply text. */
+  onDelta: (text: string) => void;
 }
 
-export function sendMessageNew(
-  content: string,
-  model = DEFAULT_MODEL,
-) {
-  return apiRequest<unknown>(
-    '/api/message/',
-    {
-      method: 'POST',
-      body: {
-        model,
-        content,
-      },
-      timeoutMs: SEND_MESSAGE_TIMEOUT_MS,
-    },
-  ).then((data) => {
-    if (
-      data &&
-      typeof data === 'object' &&
-      !Array.isArray(data)
-    ) {
-      const obj =
-        data as Record<string, unknown>;
+export type StreamReplyResult =
+  | {
+      stopped: false;
+      chatId: string;
+      topic?: string;
+      userMessage: NormalizedMessage;
+      assistantMessage: NormalizedMessage;
+    }
+  /** Stop was pressed. The server keeps whatever text was already written. */
+  | { stopped: true };
 
-      const chatId = String(obj.chatId || '');
-      if (!chatId) {
-        throw new Error('The server did not create a conversation.');
+const wait = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+
+// The finished reply, from the stream's "done" event or from an older server's JSON answer.
+function readFinishedReply(data: unknown, content: string): Exclude<StreamReplyResult, { stopped: true }> {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error('The server returned an invalid reply.');
+  }
+  const obj = data as Record<string, unknown>;
+  const chatId = String(obj.chatId || '');
+  if (!chatId) throw new Error('The server did not create a conversation.');
+
+  const userMessage =
+    obj.userMessage && typeof obj.userMessage === 'object'
+      ? normalizeMessage(obj.userMessage as RawMessage)
+      : { id: generateId(), role: 'user' as const, content };
+
+  let assistantMessage: NormalizedMessage | null = null;
+  if (obj.assistantMessage && typeof obj.assistantMessage === 'object') {
+    assistantMessage = normalizeAssistantMessage(obj.assistantMessage as RawMessage);
+  } else if (obj.reply) {
+    assistantMessage = normalizeAssistantMessage({ id: generateId(), role: 'assistant', content: String(obj.reply) });
+  }
+  if (!assistantMessage) throw new Error('The server returned no assistant reply.');
+
+  return {
+    stopped: false,
+    chatId,
+    topic: typeof obj.topic === 'string' ? obj.topic : undefined,
+    userMessage,
+    assistantMessage,
+  };
+}
+
+/**
+ * Sends a message and streams the reply. Resolves when the reply is complete and saved, or with
+ * { stopped: true } when `signal` is aborted (the Stop button). Failures throw an ApiError with
+ * a message that can be shown to the user; nothing is saved for a failed reply.
+ */
+export async function streamReply(options: StreamReplyOptions): Promise<StreamReplyResult> {
+  const { chatId, content, model = DEFAULT_MODEL, signal, onChatId, onDelta } = options;
+  const path = chatId ? `/api/message/${chatId}` : '/api/message/';
+  const body = chatId ? { content } : { content, model };
+
+  for (let attempt = 0; ; attempt += 1) {
+    // Filled in by the events below.
+    const outcome: { finished: Exclude<StreamReplyResult, { stopped: true }> | null; failure: ApiError | null } = {
+      finished: null,
+      failure: null,
+    };
+
+    const onEvent = ({ event, data }: StreamEvent) => {
+      const obj = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
+      if (event === 'meta' && typeof obj.chatId === 'string') {
+        onChatId?.(obj.chatId);
+      } else if (event === 'delta' && typeof obj.t === 'string') {
+        onDelta(obj.t);
+      } else if (event === 'done') {
+        outcome.finished = readFinishedReply(data, content);
+      } else if (event === 'error') {
+        const status = typeof obj.status === 'number' ? obj.status : 502;
+        const message = typeof obj.message === 'string' ? obj.message : 'Unable to generate a reply. Please try again.';
+        outcome.failure = new ApiError(message, status, data);
       }
+    };
 
-      const userMessage = obj.userMessage && typeof obj.userMessage === 'object'
-        ? normalizeMessage(obj.userMessage as RawMessage)
-        : {
-            id: generateId(),
-            role: 'user' as const,
-            content,
-          };
-      const assistantMessage = obj.assistantMessage && typeof obj.assistantMessage === 'object'
-        ? normalizeAssistantMessage(obj.assistantMessage as RawMessage)
-        : obj.reply
-          ? normalizeAssistantMessage({
-              id: generateId(),
-              role: 'assistant',
-              content: String(obj.reply),
-            })
-          : null;
+    try {
+      const { json } = await postEventStream(path, {
+        body,
+        signal,
+        connectTimeoutMs: STREAM_CONNECT_TIMEOUT_MS,
+        idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS,
+        onEvent,
+      });
 
-      if (!assistantMessage) {
-        throw new Error('The server returned no assistant reply.');
+      if (json !== undefined) {
+        // An older server answered with the whole reply at once.
+        const reply = readFinishedReply(json, content);
+        onChatId?.(reply.chatId);
+        onDelta(reply.assistantMessage.content);
+        return reply;
       }
-
-      return {
-        chatId,
-        messages: [userMessage, assistantMessage],
-      };
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return { stopped: true };
+      const isLocked = err instanceof ApiError && err.status === 409;
+      if (isLocked && attempt < LOCKED_RETRIES && !signal.aborted) {
+        await wait(LOCKED_RETRY_DELAY_MS);
+        if (signal.aborted) return { stopped: true };
+        continue;
+      }
+      throw err;
     }
 
-    throw new Error('The server returned an invalid conversation response.');
-  });
+    if (outcome.failure) throw outcome.failure;
+    if (outcome.finished) return outcome.finished;
+    if (signal.aborted) return { stopped: true };
+    // The stream ended without "done" or "error": the connection broke halfway.
+    throw new ApiError('The connection was interrupted. Please try again.', 0);
+  }
 }

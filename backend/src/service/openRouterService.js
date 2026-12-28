@@ -64,6 +64,22 @@ export const describeAiError = (error) => {
 
 const estimateTokens = (text) => Math.ceil(text.length / 4);
 
+// Reads the token usage the provider reported. Some providers omit it; then it is estimated so the
+// reply is not counted as free against the user's token limit.
+const normalizeUsage = (usage, messages, aiReply) => {
+    let promptTokens = usage?.promptTokens ?? usage?.prompt_tokens ?? 0;
+    let completionTokens = usage?.completionTokens ?? usage?.completion_tokens ?? 0;
+    let totalTokens = usage?.totalTokens ?? usage?.total_tokens ?? promptTokens + completionTokens;
+
+    if (!(totalTokens > 0)) {
+        promptTokens = estimateTokens(messages.map((message) => message.content).join(""));
+        completionTokens = estimateTokens(aiReply);
+        totalTokens = promptTokens + completionTokens;
+    }
+
+    return { promptTokens, completionTokens, totalTokens };
+};
+
 const requestOnce = async ({ model, messages }) => {
     const completion = await openRouter.chat.send(
         {
@@ -92,26 +108,10 @@ const requestOnce = async ({ model, messages }) => {
         throw new EmptyAiResponseError();
     }
 
-    let promptTokens = completion.usage?.promptTokens ?? completion.usage?.prompt_tokens ?? 0;
-    let completionTokens = completion.usage?.completionTokens ?? completion.usage?.completion_tokens ?? 0;
-    let totalTokens = completion.usage?.totalTokens ?? completion.usage?.total_tokens ?? promptTokens + completionTokens;
-
-    // Some providers omit usage. Estimate it so the reply is not counted as free
-    // against the user's token limit.
-    if (!(totalTokens > 0)) {
-        promptTokens = estimateTokens(messages.map((message) => message.content).join(""));
-        completionTokens = estimateTokens(aiReply);
-        totalTokens = promptTokens + completionTokens;
-    }
-
     return {
         aiReply,
         model: typeof completion.model === "string" ? completion.model : model,
-        usage: {
-            promptTokens,
-            completionTokens,
-            totalTokens
-        }
+        usage: normalizeUsage(completion.usage, messages, aiReply)
     };
 };
 
@@ -123,6 +123,163 @@ export const generateAiResponse = async ({ model, messages }) => {
             return await requestOnce({ model, messages });
         } catch (error) {
             const canRetry =
+                attempt < MAX_ATTEMPTS &&
+                isRetryableAiError(error) &&
+                Date.now() - startedAt < RETRY_DEADLINE_MS;
+
+            if (!canRetry) {
+                throw error;
+            }
+
+            await sleep(RETRY_DELAY_MS);
+        }
+    }
+};
+
+// ---- Streaming ----
+// While streaming, the reply is forwarded word by word, so a slow model no longer means a long
+// blank wait. Three limits keep a stalled stream from hanging a request forever:
+//  - the first words must arrive within REQUEST_TIMEOUT_MS (models can take a while to start),
+//  - after that, the stream may go quiet for at most STREAM_IDLE_TIMEOUT_MS,
+//  - and the whole reply may take at most STREAM_MAX_MS.
+const STREAM_IDLE_TIMEOUT_MS = positiveInteger("OPENROUTER_STREAM_IDLE_MS", 30_000);
+export const STREAM_MAX_MS = positiveInteger("OPENROUTER_STREAM_MAX_MS", 180_000);
+
+// Named like the SDK's own timeout error, so describeAiError reports it as "took too long".
+export class AiStreamTimeoutError extends Error {
+    constructor() {
+        super("The AI stream stopped sending data in time");
+        this.name = "RequestTimeoutError";
+    }
+}
+
+const streamOnce = async ({ model, messages, signal, onDelta }) => {
+    // One controller for this attempt. It is aborted by the caller's signal (the user pressed Stop
+    // or closed the page) or by one of the timers below.
+    const controller = new AbortController();
+    let timedOut = false;
+    const timeOut = () => {
+        timedOut = true;
+        controller.abort();
+    };
+    let idleTimer = setTimeout(timeOut, REQUEST_TIMEOUT_MS);
+    const hardTimer = setTimeout(timeOut, STREAM_MAX_MS);
+    const forwardAbort = () => controller.abort();
+    signal?.addEventListener("abort", forwardAbort, { once: true });
+
+    let text = "";
+    let usage;
+    let responseModel = model;
+    let iterator;
+
+    const stoppedResult = () => ({
+        aiReply: text,
+        model: responseModel,
+        usage: normalizeUsage(usage, messages, text),
+        stopped: true
+    });
+
+    try {
+        if (signal?.aborted) return stoppedResult();
+
+        const stream = await openRouter.chat.send(
+            {
+                chatRequest: {
+                    model,
+                    messages,
+                    stream: true,
+                    streamOptions: { includeUsage: true },
+                    ...(MAX_OUTPUT_TOKENS ? { maxTokens: MAX_OUTPUT_TOKENS } : {})
+                }
+            },
+            { signal: controller.signal }
+        );
+
+        // Each read races the abort signal: the SDK does not reliably end a stream that is
+        // already flowing, and a stalled provider would otherwise block the read forever.
+        iterator = stream[Symbol.asyncIterator]();
+        const aborted = new Promise((_resolve, reject) => {
+            const fail = () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+            if (controller.signal.aborted) fail();
+            else controller.signal.addEventListener("abort", fail, { once: true });
+        });
+        aborted.catch(() => {}); // Handled through the race below.
+
+        for (;;) {
+            const { value: chunk, done } = await Promise.race([iterator.next(), aborted]);
+            if (done) break;
+            // Providers report failures that happen mid-stream inside a chunk.
+            if (chunk?.error) {
+                throw Object.assign(new Error(chunk.error.message || "AI stream error"), {
+                    statusCode: chunk.error.code
+                });
+            }
+            if (typeof chunk?.model === "string" && chunk.model) responseModel = chunk.model;
+            if (chunk?.usage) usage = chunk.usage;
+
+            const choice = chunk?.choices?.[0];
+            const piece = choice?.delta?.content;
+            if (typeof piece === "string" && piece.length > 0) {
+                text += piece;
+                onDelta?.(piece);
+                clearTimeout(idleTimer);
+                idleTimer = setTimeout(timeOut, STREAM_IDLE_TIMEOUT_MS);
+            }
+            if (choice?.finishReason === "error") {
+                throw Object.assign(new Error("The AI provider ended the reply with an error"), {
+                    statusCode: 502
+                });
+            }
+        }
+    } catch (error) {
+        // Stop pressed / page closed: keep whatever was written so far.
+        if (signal?.aborted) return stoppedResult();
+        if (timedOut) throw new AiStreamTimeoutError();
+        throw error;
+    } finally {
+        clearTimeout(idleTimer);
+        clearTimeout(hardTimer);
+        signal?.removeEventListener("abort", forwardAbort);
+        // Cancels the stream if it was not read to the end (Stop, timeout or an error chunk). That
+        // closes the connection to the provider, so it stops generating (and billing) tokens nobody
+        // will read. On a finished stream both calls do nothing.
+        iterator?.return?.().catch(() => {});
+        controller.abort();
+    }
+
+    if (signal?.aborted) return stoppedResult();
+    if (!text.trim()) throw new EmptyAiResponseError();
+
+    return {
+        aiReply: text,
+        model: responseModel,
+        usage: normalizeUsage(usage, messages, text),
+        stopped: false
+    };
+};
+
+/**
+ * Streams a reply. `onDelta(text)` is called for every new piece of the answer.
+ * Resolves with { aiReply, model, usage, stopped }. `stopped` is true when `signal` was aborted;
+ * aiReply then holds the part written so far (possibly empty).
+ * A failed attempt is retried only if nothing was sent to the user yet, so a retry can never
+ * repeat or mix up text the user already sees.
+ */
+export const streamAiResponse = async ({ model, messages, signal, onDelta }) => {
+    const startedAt = Date.now();
+    let sentAnything = false;
+    const forward = (piece) => {
+        sentAnything = true;
+        onDelta?.(piece);
+    };
+
+    for (let attempt = 1; ; attempt += 1) {
+        try {
+            return await streamOnce({ model, messages, signal, onDelta: forward });
+        } catch (error) {
+            const canRetry =
+                !sentAnything &&
+                !signal?.aborted &&
                 attempt < MAX_ATTEMPTS &&
                 isRetryableAiError(error) &&
                 Date.now() - startedAt < RETRY_DEADLINE_MS;

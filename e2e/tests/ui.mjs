@@ -60,7 +60,7 @@ const send = async (page, text) => {
     await box.press("Enter");
 };
 const waitReply = (page, n) => page.waitForFunction((c) => document.querySelectorAll(".assistant-message-content").length >= c, n, { timeout: 40000 });
-const waitTypingDone = (page) => page.waitForFunction(() => !document.querySelector(".typing-caret"), null, { timeout: 15000 });
+const waitTypingDone = (page) => page.waitForFunction(() => !document.querySelector("[data-streaming]"), null, { timeout: 15000 });
 
 try {
     // =============== OPENS STRAIGHT INTO THE CHAT (signed out) ===============
