@@ -2,7 +2,7 @@
 
 ### A full-stack AI conversational platform built with React, Node.js, Express, MongoDB, Redis, and OpenRouter.
 
-[![CI](https://github.com/SajidKelkar/sova-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/SajidKelkar/sova-ai/actions/workflows/ci.yml)
+[![CI](https://github.com/SajidKelkar/sova-ai/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/SajidKelkar/sova-ai/actions/workflows/ci.yml)
 
 **Sova AI** is a full-stack AI chat application designed to provide a smooth conversational experience with persistent chat history, secure authentication (email or Google), AI-powered responses, personalization, conversation summarization, and token usage tracking.
 
