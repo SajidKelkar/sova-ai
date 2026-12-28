@@ -81,6 +81,13 @@ for (const name of suites) {
   if (result.failed) {
     for (const line of result.failedChecks.slice(0, 10)) console.log(`    ${line.trim()}`);
     if (!result.failedChecks.length) console.log(result.tail.replace(/^/gm, "    "));
+    // On GitHub Actions each failure also becomes an annotation, shown on the run's summary page
+    // (readable without opening the full log).
+    if (process.env.GITHUB_ACTIONS) {
+      const clean = (text) => text.replace(/%/g, "%25").replace(/\r/g, "").replace(/\n/g, "%0A").slice(0, 900);
+      const lines = result.failedChecks.length ? result.failedChecks.slice(0, 10) : [result.tail.slice(-900)];
+      for (const line of lines) console.log(`::error title=e2e ${name}::${clean(line.trim())}`);
+    }
   }
 }
 
