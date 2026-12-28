@@ -38,7 +38,7 @@ const waitDone = (page) => page.waitForFunction(() => !document.querySelector("[
   const later = (await lastReplyText(page)).length;
   check("the reply grows while it is written", later > early && early > 0, `${early} -> ${later}`);
   check("a caret shows while writing", await page.locator("[data-streaming]").count() === 1);
-  check("Copy/Quote buttons wait until the reply is done", await page.getByRole("button", { name: "Copy message" }).count() === 0);
+  check("the Copy button waits until the reply is done", await page.locator("[data-streaming]").count() === 1 && await page.locator("[data-streaming] .msg-actions").count() === 0);
 
   // Typing the next message during a reply
   await box(page).fill("typed while it replies");
@@ -66,7 +66,7 @@ const waitDone = (page) => page.waitForFunction(() => !document.querySelector("[
   await waitDone(page);
   check("sending right after Stop works", (await lastReplyText(page)).includes("typed while it replies"));
   check("follow-up buttons appear after a finished reply", await page.getByRole("group", { name: "Follow-up suggestions" }).isVisible());
-  check("Copy appears on the finished reply", await page.getByRole("button", { name: "Copy message" }).last().isVisible({ timeout: 2000 }).catch(() => false) || await page.getByRole("button", { name: "Copy message" }).count() > 0);
+  check("Copy appears on the finished reply", await page.locator(".msg-actions").last().getByRole("button", { name: "Copy" }).isVisible());
 
   // After reload the stopped partial reply is part of the saved chat
   await page.reload({ waitUntil: "networkidle" });
@@ -114,6 +114,80 @@ const waitDone = (page) => page.waitForFunction(() => !document.querySelector("[
   await page.getByRole("button", { name: "Send message" }).click();
   await waitDone(page);
   check("phone: the second message continues the same chat", /Messages in context: 3/.test(await lastReplyText(page)), (await lastReplyText(page)).slice(0, 160));
+  await ctx.close();
+}
+
+// 6) Suggestions only where they help, the thinking animation, and the buttons under replies
+{
+  const { ctx, page } = await signedInPage();
+  await send(page, "hello");
+  check("thinking: Sova's avatar shows the turning ring", await page.locator(".assistant-avatar.is-thinking").isVisible({ timeout: 1500 }).catch(() => false));
+  check("thinking: the label says Thinking", /Thinking/.test(await page.getByRole("status", { name: "Sova is thinking" }).innerText().catch(() => "")));
+  await waitDone(page);
+  check("a short greeting reply gets no follow-up suggestions", (await lastReplyText(page)).includes("How can I help") && await page.getByRole("group", { name: "Follow-up suggestions" }).count() === 0);
+  check("buttons under a reply: Copy and Read aloud only (no Quote)", await page.locator(".msg-actions").last().getByRole("button").count() <= 2 && await page.getByLabel("Quote this reply").count() === 0);
+
+  await send(page, "longreply explain everything");
+  await waitDone(page);
+  const chips = await page.getByRole("group", { name: "Follow-up suggestions" }).getByRole("button").allInnerTexts();
+  check("a long reply offers 'Make it shorter'", chips.includes("Make it shorter"), chips.join(", "));
+  check("the newest reply shows its buttons without hovering", await page.locator(".msg-actions").last().evaluate((el) => getComputedStyle(el).opacity === "1"));
+
+  // Smoothness: while a long reply streams, the text grows in small steps, never in big jumps.
+  await send(page, "longreply smooth please");
+  await page.waitForFunction(() => (document.querySelector("[data-streaming] .assistant-message-content")?.textContent || "").length > 30, null, { timeout: 8000 });
+  const streamingText = () => page.evaluate(() => document.querySelector("[data-streaming] .assistant-message-content")?.textContent || "");
+  const lengths = [];
+  for (let i = 0; i < 25; i += 1) { lengths.push((await streamingText()).length); await sleep(40); }
+  const jumps = lengths.slice(1).map((n, i) => n - lengths[i]);
+  check("streamed text grows steadily (no big jumps)", Math.max(...jumps) < 160 && jumps.filter((j) => j > 0).length >= 10, jumps.join(","));
+  await page.getByRole("button", { name: "Stop replying" }).click();
+  await ctx.close();
+}
+
+// 7) A new chat shows in the sidebar at once; opening it mid-reply shows the reply live
+{
+  const { ctx, page } = await signedInPage();
+  await send(page, "longreply sidebar check");
+  await page.waitForTimeout(400);
+  await page.locator("aside").getByRole("button", { name: /new chat/i }).first().click();
+  await page.waitForTimeout(300);
+  check("the new chat is in the sidebar while its reply is written", await page.locator("aside >> text=longreply sidebar check").count() === 1);
+  await page.locator("aside >> text=longreply sidebar check").click();
+  await page.waitForSelector("[data-streaming]", { timeout: 5000 }).catch(() => {});
+  const before = (await page.evaluate(() => document.querySelector("[data-streaming] .assistant-message-content")?.textContent || "")).length;
+  await sleep(800);
+  const after = (await page.evaluate(() => document.querySelector("[data-streaming] .assistant-message-content")?.textContent || "")).length;
+  check("opening it mid-reply shows the reply still streaming", after > before, `${before} -> ${after}`);
+  check("its Stop button works there", await page.getByRole("button", { name: "Stop replying" }).isVisible());
+  await page.getByRole("button", { name: "Stop replying" }).click();
+  await page.waitForSelector("text=Stopped", { timeout: 5000 }).catch(() => {});
+  check("Stop from the reopened chat keeps the partial reply", await page.locator("text=Stopped").count() === 1 && await page.locator(".user-message").count() === 1);
+
+  // 8) The address bar follows the open chat; a refresh reopens it
+  const url = page.url();
+  check("the address shows the open chat (/c/<id>)", /\/c\/[a-f\d]{24}$/.test(url), url);
+  await sleep(900);
+  await page.reload({ waitUntil: "networkidle" });
+  await page.waitForFunction(() => document.querySelectorAll(".user-message").length >= 1, null, { timeout: 10000 }).catch(() => {});
+  check("after a refresh the same chat is open", page.url() === url && /longreply sidebar check/.test(await page.locator(".user-message").first().innerText().catch(() => "")), page.url());
+  check("...with its saved reply", (await replies(page).count()) === 1);
+
+  // Back and Forward move between chats
+  await page.locator("aside").getByRole("button", { name: /new chat/i }).first().click();
+  await page.waitForTimeout(300);
+  check("New chat goes to /", new URL(page.url()).pathname === "/", page.url());
+  await page.goBack();
+  await page.waitForFunction(() => document.querySelectorAll(".user-message").length >= 1, null, { timeout: 8000 }).catch(() => {});
+  check("Back returns to the previous chat", page.url() === url && await page.locator(".user-message").count() === 1, page.url());
+  await page.goForward();
+  await page.waitForTimeout(400);
+  check("Forward goes to the new chat again", new URL(page.url()).pathname === "/" && await page.locator(".user-message").count() === 0);
+
+  // A chat that does not exist (deleted, or someone else's) falls back to a new chat
+  await page.goto("http://localhost:5173/c/0123456789abcdef01234567", { waitUntil: "networkidle" });
+  await page.waitForTimeout(1200);
+  check("an unknown chat address opens a new chat instead", new URL(page.url()).pathname === "/" && await page.locator("[role=alert]").count() === 0, page.url());
   await ctx.close();
 }
 

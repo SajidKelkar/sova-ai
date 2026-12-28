@@ -308,8 +308,23 @@ const sendStreamedReply = async (req, res, prepared) => {
         if (isOpen()) res.end();
     };
 
+    // A new chat is saved right away, so it shows in the sidebar (and survives a refresh) while its
+    // first reply is still being written. If that reply fails, or is stopped before any text, the
+    // empty chat is removed again.
+    const createdChat = prepared.isNewChat;
+    let saved = null;
+    let chatLockToken = null;
+    const chatLockKey = `chat-lock:${prepared.chat._id}`;
+
     try {
-        send("meta", { chatId: prepared.chat._id, isNewChat: prepared.isNewChat });
+        if (createdChat) {
+            await prepared.chat.save();
+            prepared.isNewChat = false; // saveExchange must not insert it a second time
+            // Other tabs can now see the chat; nobody may send to it until this reply is saved.
+            chatLockToken = await acquireLock(chatLockKey, SEND_LOCK_SECONDS);
+        }
+
+        send("meta", { chatId: prepared.chat._id, isNewChat: createdChat, topic: prepared.chat.topic });
 
         let result;
         try {
@@ -329,7 +344,6 @@ const sendStreamedReply = async (req, res, prepared) => {
             return; // Stopped before the first word: nothing to keep.
         }
 
-        let saved;
         try {
             saved = await saveExchange(req, prepared, result);
         } catch (error) {
@@ -340,7 +354,19 @@ const sendStreamedReply = async (req, res, prepared) => {
 
         send("done", { ...replyPayload(req, prepared, saved, result), stopped: result.stopped });
         summarizeLater(prepared.chat._id);
+    } catch (error) {
+        // For example the new chat could not be created. The stream is already open, so the
+        // failure is reported as an event.
+        console.error("Streamed reply failed:", error);
+        send("error", { status: 500, message: "Something went wrong on the server. Please try again." });
     } finally {
+        if (createdChat && !saved) {
+            // Only while it is still empty: never remove a chat that has messages.
+            await Chat.deleteOne({ _id: prepared.chat._id, userId: req.user._id, messageCount: 0 }).catch((error) =>
+                console.error("Removing the empty new chat failed:", error)
+            );
+        }
+        if (chatLockToken) await releaseLock(chatLockKey, chatLockToken);
         finish();
     }
 };

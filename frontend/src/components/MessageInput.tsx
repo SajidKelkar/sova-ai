@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 're
 import { ArrowUp, Mic, Square } from 'lucide-react';
 import { useToast } from '@/context/ToastContext';
 import { IS_TOUCH_DEVICE } from '@/lib/platform';
+import { readDraft, writeDraft } from '@/lib/drafts';
 
 const MAX_LENGTH = 20000;
 // One line of text is 44px tall; anything taller means the text wraps onto a second line.
@@ -13,8 +14,7 @@ const MAX_TEXTAREA_HEIGHT_PX = 280;
 // The counter appears only when the limit is getting close.
 const COUNTER_THRESHOLD = 17000;
 
-// An unsent message survives a page refresh, and the last sent one can be recalled with the Up arrow.
-const DRAFT_KEY = 'sova-draft';
+// The last sent message can be recalled with the Up arrow. Unsent drafts are kept per chat (lib/drafts).
 const LAST_SENT_KEY = 'sova-last-sent';
 
 function readStored(key: string): string {
@@ -52,6 +52,8 @@ interface MessageInputProps {
   /** A reply is being written. You can keep typing; the send button turns into Stop. */
   isSending: boolean;
   seed?: ComposerSeed;
+  /** Which chat the box belongs to (its id, or NEW_CHAT_DRAFT). Each chat keeps its own draft. */
+  draftKey: string;
 }
 
 // ---- Voice input (browser speech recognition). Hidden where the browser does not offer it. ----
@@ -99,8 +101,16 @@ export function MessageInput({
   disabled,
   isSending,
   seed,
+  draftKey,
 }: MessageInputProps) {
-  const [text, setText] = useState(() => seed?.text || readStored(DRAFT_KEY));
+  const [text, setText] = useState(() => seed?.text || readDraft(draftKey));
+  // Switching chats swaps in that chat's own draft. This is done while rendering (React's pattern
+  // for state that follows a prop), so the old chat's text is never saved under the new chat.
+  const [draftOwner, setDraftOwner] = useState(draftKey);
+  if (draftOwner !== draftKey) {
+    setDraftOwner(draftKey);
+    setText(readDraft(draftKey));
+  }
   const [listening, setListening] = useState(false);
   // True when the text is long or has several lines. The voice button then sits above the send
   // button instead of beside it, which gives the text area the full width.
@@ -126,8 +136,8 @@ export function MessageInput({
 
   useEffect(() => {
     adjustHeight();
-    writeStored(DRAFT_KEY, text);
-  }, [adjustHeight, text]);
+    writeDraft(draftKey, text);
+  }, [adjustHeight, draftKey, text]);
 
   useEffect(() => {
     const textarea = textareaRef.current;
@@ -262,7 +272,7 @@ export function MessageInput({
     writeStored(LAST_SENT_KEY, trimmed);
     // Clear the saved draft right away. When the first message is sent, this box is replaced by a
     // new one at the bottom of the chat, and that new box must not bring the sent text back.
-    writeStored(DRAFT_KEY, '');
+    writeDraft(draftKey, '');
     onSend(trimmed);
     setText('');
   };

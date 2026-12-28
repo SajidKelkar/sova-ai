@@ -77,6 +77,8 @@ if (!useRealAi) {
         const last = chatRequest.messages.at(-1).content;
         if (/^Summarize the above conversation/.test(last)) return "Mock summary of the earlier conversation.";
         if (/show-system/.test(last)) return "SYSTEM>>" + chatRequest.messages[0].content;
+        // A greeting gets a short answer, like a real model would give.
+        if (/^(hi|hello|hey)\b[\s!.]*$/i.test(last.trim())) return "Hi! How can I help you today?";
         const history = chatRequest.messages.filter((m) => m.role !== "system").length;
         const longPart = /longreply/i.test(last)
             ? Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1}: this is a long streamed answer used to test scrolling and the Stop button.`).join("\n\n") + "\n\n"

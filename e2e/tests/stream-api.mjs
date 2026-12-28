@@ -114,6 +114,34 @@ check("unknown chat is a JSON 404", s.status === 404, `${s.status}`);
   check("not signed in is a JSON 401", res.status === 401);
 }
 
+// 8b) A new chat exists (and is listed) while its first reply is still being written.
+// A second account, because the first one has used up its 12 messages per minute by now.
+cookie = "";
+await call("/api/user/signup", { method: "POST", body: { name: "Stream Tester Two", email: `stream2${Date.now()}@test.com`, password: "Str0ng!Passw0rd" } });
+{
+  const pending = stream("/api/message/", { content: "longreply listed while writing", model: "openrouter/free" });
+  await sleep(1500);
+  const recent = (await call("/api/chat/getRecentChats")).json?.chats || [];
+  check("a new chat is listed while its first reply is written", recent.some((c) => c.topic === "longreply listed while writing"), recent.map((c) => c.topic).join(" | "));
+  const finished = await pending;
+  check("...and its reply then finishes normally", names(finished) === "meta,delta,done" && finished.events[0].data.topic === "longreply listed while writing", names(finished));
+}
+{
+  const failed = await stream("/api/message/", { content: "new chat that will fail", model: "openrouter/free" });
+  await sleep(300);
+  const recent = (await call("/api/chat/getRecentChats")).json?.chats || [];
+  check("a new chat whose first reply fails is removed again", names(failed) === "meta,error" && !recent.some((c) => c.topic === "new chat that will fail"), names(failed));
+}
+{
+  const controller = new AbortController();
+  const res = await fetch(`${API}/api/message/`, { method: "POST", headers: headers({ accept: "text/event-stream" }), body: JSON.stringify({ content: "slow new chat stopped early", model: "openrouter/free" }), signal: controller.signal });
+  await res.body.getReader().read(); // the meta event
+  controller.abort();
+  await sleep(600);
+  const recent = (await call("/api/chat/getRecentChats")).json?.chats || [];
+  check("a new chat stopped before any text is removed again", !recent.some((c) => c.topic === "slow new chat stopped early"));
+}
+
 // 9) Pages that do not ask for a stream still get the full JSON reply
 const json = await call("/api/message/", { method: "POST", body: { content: "Plain JSON please", model: "openrouter/free" } });
 check("JSON replies still work (status 201)", json.status === 201 && typeof json.json?.reply === "string" && json.json?.assistantMessage?.content === json.json?.reply && json.json?.topic === "Plain JSON please", `${json.status}`);

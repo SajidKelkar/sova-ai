@@ -15,28 +15,29 @@ function useElapsedSeconds() {
   return seconds;
 }
 
-export function LoadingIndicator() {
+/**
+ * Shown next to Sova's avatar (which gets a turning ring) until the first words of a reply arrive:
+ * a shimmering label and a soft wave of dots. The label changes if the model is slow, so the
+ * screen never looks frozen.
+ */
+export function ThinkingIndicator() {
   const seconds = useElapsedSeconds();
   const label =
     seconds >= 25
-      ? 'This is taking longer than usual. Hang tight…'
+      ? 'Taking longer than usual, hang tight'
       : seconds >= 10
-        ? 'Still thinking…'
-        : 'Thinking…';
+        ? 'Still thinking'
+        : 'Thinking';
 
   return (
-    <div
-      className="flex w-fit items-center gap-3 rounded-full border border-gray-200/80 bg-white/80 py-2.5 pl-4 pr-5 shadow-[0_2px_8px_rgba(0,0,0,0.04)] dark:border-white/[0.08] dark:bg-white/[0.035] dark:shadow-none"
-      role="status"
-      aria-label="Sova is thinking"
-    >
-      <span className="thinking-dots flex items-center gap-1" aria-hidden="true">
-        <span className="thinking-dot [animation-delay:0ms]" />
-        <span className="thinking-dot [animation-delay:140ms]" />
-        <span className="thinking-dot [animation-delay:280ms]" />
-      </span>
-      <span className="shimmer-text text-[13px] font-medium" aria-live="polite">
+    <div className="thinking flex h-7 items-center gap-2.5" role="status" aria-label="Sova is thinking">
+      <span className="shimmer-text text-[14px] font-medium" aria-live="polite">
         {label}
+      </span>
+      <span className="thinking-wave" aria-hidden="true">
+        <span />
+        <span />
+        <span />
       </span>
     </div>
   );

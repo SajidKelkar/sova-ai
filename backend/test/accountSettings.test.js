@@ -128,8 +128,13 @@ test("no personalization means the plain instructions", () => {
 test("the personalization counts against the context budget", () => {
     const long = { about: "a".repeat(400) };
     const old = [{ role: "user", content: "x".repeat(300) }, { role: "assistant", content: "y".repeat(300) }];
-    const plain = buildMessagesForAI({ chat: { summary: "" }, oldMessages: old, currentMessage: "hi", charBudget: 1600 });
-    const personal = buildMessagesForAI({ chat: { summary: "" }, oldMessages: old, currentMessage: "hi", preferences: long, charBudget: 1600 });
+    // Just enough room for the plain instructions, the current message and both old messages,
+    // measured instead of hard-coded so the test does not depend on the prompt's exact length.
+    const systemLength = buildMessagesForAI({ chat: { summary: "" }, oldMessages: [], currentMessage: "hi" })[0].content.length;
+    const charBudget = systemLength + 2 + 650;
+    const plain = buildMessagesForAI({ chat: { summary: "" }, oldMessages: old, currentMessage: "hi", charBudget });
+    const personal = buildMessagesForAI({ chat: { summary: "" }, oldMessages: old, currentMessage: "hi", preferences: long, charBudget });
+    assert.equal(plain.length, 4, "without personalization both old messages fit");
     assert.ok(personal.length < plain.length, "older history is dropped to make room");
 });
 

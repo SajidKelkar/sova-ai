@@ -37,11 +37,13 @@ import {
 import { logout as apiLogout, deleteAccount as apiDeleteAccount } from '@/api/auth';
 import { ApiError, isAuthError } from '@/api/client';
 import { generateId } from '@/lib/id';
+import { createSmoothText } from '@/lib/smoothText';
+import { DEFAULT_MODEL } from '@/api/config';
+import { clearDrafts, moveDraft, NEW_CHAT_DRAFT, writeDraft } from '@/lib/drafts';
+import { chatIdFromUrl, showChatInUrl } from '@/lib/chatUrl';
 import { formatDuration, getFirstName } from '@/lib/format';
 
 const APP_TITLE = 'Sova AI: Chat Assistant';
-// How often a reply that is being written is redrawn (about 20 times a second).
-const STREAM_RENDER_MS = 50;
 // Fixed positions and timings for the drifting dust in the chat area (the same on every render).
 const DUST = Array.from({ length: 18 }, (_, index) => ({
   left: (index * 37 + 11) % 97,
@@ -72,6 +74,25 @@ function describeSendError(err: unknown): string {
 
 type AuthModal = 'login' | 'signup' | null;
 
+// A reply that is being written.
+interface LiveReply {
+  controller: AbortController;
+  /** The chat it belongs to, once the server has it. */
+  chatId: string | null;
+  /** The screen (view revision) that shows it. Changes when its chat is opened again. */
+  ownerView: number;
+  userMsg: NormalizedMessage;
+  /** The reply as far as it has been shown. */
+  reply: NormalizedMessage;
+  /** The server has saved it, so the chat's stored messages include it. */
+  saved: boolean;
+}
+
+// The live reply of a chat that the server has not saved yet, if any.
+function findLiveReply(liveReplies: Map<string, LiveReply>, chatId: string) {
+  return Array.from(liveReplies.values()).find((live) => live.chatId === chatId && !live.saved);
+}
+
 export function ChatPage() {
   const { status, isAuthenticated, logoutFrontend, authError, user, refreshUser, setUser } = useAuth();
   const checkingSession = status === 'checking';
@@ -84,10 +105,14 @@ export function ChatPage() {
   const [messages, setMessages] = useState<NormalizedMessage[]>([]);
   const [loadingChats, setLoadingChats] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
-  // Replies being written, keyed by the view (chat screen) they were sent from. A reply keeps
-  // going in the background when another chat is opened, so only its own chat is "busy".
-  const replyStreams = useRef(new Map<number, AbortController>());
+  // Replies being written. A reply keeps going when another chat is opened, and opening its chat
+  // again shows it live. Only the screen that shows a reply is "busy" (Stop button).
+  const liveReplies = useRef(new Map<string, LiveReply>());
   const [streamingViews, setStreamingViews] = useState<readonly number[]>([]);
+  const syncLiveReplies = useCallback(() => {
+    setStreamingViews(Array.from(liveReplies.current.values(), (live) => live.ownerView));
+  }, []);
+
   // Mirrors activeViewRevision (below) so the page re-renders when the view changes.
   const [viewRevision, setViewRevision] = useState(0);
   const isSending = streamingViews.includes(viewRevision);
@@ -124,6 +149,8 @@ export function ChatPage() {
   const messageLoadRevision = useRef(0);
   const chatsLoadRevision = useRef(0);
   const wasAuthenticated = useRef(isAuthenticated);
+  // The chat in the address bar is opened once per sign-in (after a refresh or from a link).
+  const openedChatFromUrl = useRef(false);
   useEffect(() => {
     setSidebarCollapsed(!isAuthenticated);
     if (!isAuthenticated) {
@@ -186,7 +213,16 @@ export function ChatPage() {
           requestRevision === messageLoadRevision.current &&
           activeChatRef.current === chatId
         ) {
-          setMessages(msgs);
+          // Sova is still writing a reply in this chat: show it after the saved messages and let
+          // it keep streaming here.
+          const live = findLiveReply(liveReplies.current, chatId);
+          if (live) {
+            live.ownerView = activeViewRevision.current;
+            setMessages([...msgs, live.userMsg, live.reply]);
+            syncLiveReplies();
+          } else {
+            setMessages(msgs);
+          }
         }
       } catch (err) {
         if (
@@ -199,6 +235,16 @@ export function ChatPage() {
           handleAuthError(err);
           return;
         }
+        if (err instanceof ApiError && (err.status === 404 || err.status === 400)) {
+          // The chat in the address bar does not exist (deleted, or someone else's): start fresh.
+          activeViewRevision.current += 1;
+          setViewRevision(activeViewRevision.current);
+          activeChatRef.current = null;
+          setActiveChatId(null);
+          setMessages([]);
+          showChatInUrl(null, { replace: true });
+          return;
+        }
         setError('Unable to load messages. Please try again.');
         setMessages([]);
       } finally {
@@ -207,7 +253,7 @@ export function ChatPage() {
         }
       }
     },
-    [handleAuthError],
+    [handleAuthError, syncLiveReplies],
   );
 
   // On phones the sidebar is a drawer. Opening a login or signup dialog (or finishing it) must
@@ -333,8 +379,12 @@ export function ChatPage() {
   // When user logs out, clear private state
   useEffect(() => {
     if (wasAuthenticated.current && !isAuthenticated) {
-      // Signed out: replies still being written are stopped (their views are gone).
-      replyStreams.current.forEach((controller) => controller.abort());
+      // Signed out: replies still being written are stopped (their views are gone), and unsent
+      // drafts are removed so the next person on this tab never sees them.
+      liveReplies.current.forEach((live) => live.controller.abort());
+      clearDrafts();
+      showChatInUrl(null, { replace: true });
+      openedChatFromUrl.current = false;
       activeViewRevision.current += 1;
       setViewRevision(activeViewRevision.current);
       messageLoadRevision.current += 1;
@@ -360,12 +410,14 @@ export function ChatPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAuthenticated, pendingMessage]);
 
+  // "fromUrl": the address bar already shows this chat (refresh, link, Back/Forward button).
   const handleSelectChat = useCallback(
-    (chatId: string) => {
+    (chatId: string, options?: { fromUrl?: boolean }) => {
       if (!isAuthenticated) {
         setAuthModal('login');
         return;
       }
+      if (!options?.fromUrl) showChatInUrl(chatId);
       if (chatId === activeChatRef.current) {
         setSidebarOpen(false);
         return;
@@ -376,17 +428,20 @@ export function ChatPage() {
       setActiveChatId(chatId);
       setMessages([]);
       setError(null);
+      // An example prompt that was put in the box but not sent belongs to the chat it was meant for.
+      setComposerSeed(undefined);
       setSidebarOpen(false);
       loadMessages(chatId);
     },
     [isAuthenticated, loadMessages],
   );
 
-  const handleNewChat = useCallback(() => {
+  const handleNewChat = useCallback((options?: { fromUrl?: boolean }) => {
     if (!isAuthenticated) {
       setAuthModal('login');
       return;
     }
+    if (!options?.fromUrl) showChatInUrl(null);
     setSidebarOpen(false);
     activeViewRevision.current += 1;
       setViewRevision(activeViewRevision.current);
@@ -399,6 +454,26 @@ export function ChatPage() {
     setComposerSeed(undefined);
   }, [isAuthenticated]);
 
+  // After a refresh (or when opening a link) the chat in the address bar opens again.
+  useEffect(() => {
+    if (status !== 'authenticated' || openedChatFromUrl.current) return;
+    openedChatFromUrl.current = true;
+    const chatId = chatIdFromUrl();
+    if (chatId) handleSelectChat(chatId, { fromUrl: true });
+  }, [status, handleSelectChat]);
+
+  // The browser's Back and Forward buttons move between chats.
+  useEffect(() => {
+    const onPopState = () => {
+      if (!isAuthenticated) return;
+      const chatId = chatIdFromUrl();
+      if (chatId) handleSelectChat(chatId, { fromUrl: true });
+      else handleNewChat({ fromUrl: true });
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [isAuthenticated, handleSelectChat, handleNewChat]);
+
   const handleDeleteChatClick = useCallback((chatId: string) => {
     setDeleteChatId(chatId);
   }, []);
@@ -408,8 +483,10 @@ export function ChatPage() {
     setDeletingChat(true);
     try {
       await apiDeleteChat(deleteChatId);
+      writeDraft(deleteChatId, '');
       setChats((prev) => prev.filter((c) => c.id !== deleteChatId));
       if (activeChatId === deleteChatId) {
+        showChatInUrl(null, { replace: true });
         activeViewRevision.current += 1;
       setViewRevision(activeViewRevision.current);
         messageLoadRevision.current += 1;
@@ -434,6 +511,7 @@ export function ChatPage() {
     setDeletingAllChats(true);
     try {
       await apiDeleteAllChats();
+      showChatInUrl(null, { replace: true });
       chatsLoadRevision.current += 1;
       activeViewRevision.current += 1;
       setViewRevision(activeViewRevision.current);
@@ -468,82 +546,109 @@ export function ChatPage() {
         return;
       }
 
-      const requestViewRevision = activeViewRevision.current;
       // One reply at a time per chat screen.
-      if (replyStreams.current.has(requestViewRevision)) return;
-      const isRequestViewActive = () => activeViewRevision.current === requestViewRevision;
+      const requestView = activeViewRevision.current;
+      if (Array.from(liveReplies.current.values()).some((live) => live.ownerView === requestView)) return;
 
       setError(null);
       setComposerSeed(undefined);
 
-      const userMsg: NormalizedMessage = { id: generateId(), role: 'user', content };
-      // The reply appears at once (with the thinking dots) and fills in as it is written.
-      const replyId = generateId();
-      const replyMsg: NormalizedMessage = { id: replyId, role: 'assistant', content: '', streaming: true };
       const requestChatId = activeChatRef.current;
-      const updateReply = (change: Partial<NormalizedMessage>) =>
-        setMessages((prev) => prev.map((message) => (message.id === replyId ? { ...message, ...change } : message)));
+      const userMsg: NormalizedMessage = { id: generateId(), role: 'user', content };
+      // The reply appears at once (with the thinking animation) and fills in as it is written.
+      const replyId = generateId();
+      const live: LiveReply = {
+        controller: new AbortController(),
+        chatId: requestChatId,
+        ownerView: requestView,
+        userMsg,
+        reply: { id: replyId, role: 'assistant', content: '', streaming: true },
+        saved: false,
+      };
+      // The screen showing this reply: where it was sent from, or wherever its chat was opened again.
+      const isShown = () => activeViewRevision.current === live.ownerView;
+      const updateReply = (change: Partial<NormalizedMessage>) => {
+        live.reply = { ...live.reply, ...change };
+        if (isShown()) setMessages((prev) => prev.map((message) => (message.id === replyId ? live.reply : message)));
+      };
       const removeExchange = () =>
         setMessages((prev) => prev.filter((message) => message.id !== userMsg.id && message.id !== replyId));
-
-      const controller = new AbortController();
-      replyStreams.current.set(requestViewRevision, controller);
-      setStreamingViews((views) => [...views, requestViewRevision]);
-      setMessages((prev) => [...prev, userMsg, replyMsg]);
-
-      // New text is drawn at most every STREAM_RENDER_MS (a little less often for long replies),
-      // instead of re-rendering the formatted reply for every few words.
-      let text = '';
-      let renderTimer = 0;
-      const render = () => {
-        renderTimer = 0;
-        if (isRequestViewActive()) updateReply({ content: text });
+      // The server removes a new chat again when its first reply fails or is stopped before any text.
+      let createdChatId: string | null = null;
+      const undoNewChat = () => {
+        const chatId = createdChatId;
+        if (!chatId) return;
+        setChats((prev) => prev.filter((chat) => chat.id !== chatId));
+        if (activeChatRef.current === chatId) {
+          moveDraft(chatId, NEW_CHAT_DRAFT);
+          activeChatRef.current = null;
+          setActiveChatId(null);
+          showChatInUrl(null, { replace: true });
+        }
       };
-      let streamedChatId: string | null = requestChatId;
+
+      liveReplies.current.set(replyId, live);
+      syncLiveReplies();
+      setMessages((prev) => [...prev, userMsg, live.reply]);
+
+      // The reply is revealed at a steady pace instead of in uneven bursts (see smoothText).
+      const smooth = createSmoothText((visible) => updateReply({ content: visible }));
 
       try {
         const result = await streamReply({
           chatId: requestChatId,
           content,
-          signal: controller.signal,
-          onChatId: (chatId) => {
-            streamedChatId = chatId;
-          },
-          onDelta: (piece) => {
-            text += piece;
-            if (!renderTimer) {
-              renderTimer = window.setTimeout(render, text.length > 6000 ? STREAM_RENDER_MS * 3 : STREAM_RENDER_MS);
+          signal: live.controller.signal,
+          onChatId: ({ chatId, isNewChat, topic }) => {
+            live.chatId = chatId;
+            if (!isNewChat) return;
+            // The new chat exists on the server now: list it and put it in the address bar right away,
+            // so it can be found (and survives a refresh) while the reply is still being written.
+            createdChatId = chatId;
+            const now = new Date().toISOString();
+            setChats((prev) =>
+              prev.some((chat) => chat.id === chatId)
+                ? prev
+                : [{ id: chatId, title: topic || 'New Chat', model: DEFAULT_MODEL, createdAt: now, updatedAt: now }, ...prev],
+            );
+            if (isShown()) {
+              // Text typed meanwhile stays in the box of the now-saved chat.
+              moveDraft(NEW_CHAT_DRAFT, chatId);
+              activeChatRef.current = chatId;
+              setActiveChatId(chatId);
+              showChatInUrl(chatId, { replace: true });
             }
           },
+          onDelta: (piece) => smooth.push(piece),
         });
-        window.clearTimeout(renderTimer);
 
         if (result.stopped) {
-          if (!isRequestViewActive()) return;
+          // Show everything that arrived: the server saved all of it.
+          smooth.cancel();
+          const text = smooth.received();
           if (!text.trim()) {
             // Stopped before the first word: nothing was saved, so the message goes back in the box.
-            removeExchange();
-            seedComposer(content);
+            undoNewChat();
+            if (isShown()) {
+              removeExchange();
+              seedComposer(content);
+            }
             return;
           }
           // The server keeps the part written so far, so the chat continues from here.
+          live.saved = true;
           updateReply({ content: text, streaming: false, stopped: true });
-          if (!requestChatId && streamedChatId) {
-            activeChatRef.current = streamedChatId;
-            setActiveChatId(streamedChatId);
-          }
           // The server saves the stopped reply a moment after the connection closes.
           window.setTimeout(() => {
-            if (isRequestViewActive()) loadChats(false);
+            if (wasAuthenticated.current) loadChats(false);
           }, 800);
           return;
         }
 
-        if (isRequestViewActive()) {
-          if (!requestChatId) {
-            activeChatRef.current = result.chatId;
-            setActiveChatId(result.chatId);
-          }
+        live.saved = true;
+        // Let the last words flow in before the finished message replaces the streamed one.
+        await smooth.drain();
+        if (isShown()) {
           // Keep the ids already on screen so neither message is re-mounted.
           setMessages((prev) =>
             prev.map((message) =>
@@ -555,14 +660,14 @@ export function ChatPage() {
             ),
           );
         } else if (activeChatRef.current === result.chatId) {
-          // The user went to another chat and came back to this one while it was replying.
+          // Its chat was opened while the reply was being saved: load it again to include the reply.
           loadMessages(result.chatId);
         }
         loadChats(false);
         // Keep the usage meter in the account menu current.
         void refreshUser();
       } catch (err) {
-        window.clearTimeout(renderTimer);
+        smooth.cancel();
         if (isAuthError(err)) {
           // The session expired. Keep the text so it is not lost, and ask the user to log in again.
           handleAuthError(err);
@@ -570,38 +675,32 @@ export function ChatPage() {
           setAuthModal('login');
           return;
         }
-        if (isRequestViewActive()) {
-          // A failed reply is never saved: take it off the screen and put the message back in the box.
+        // A failed reply is never saved (and a new chat is removed again).
+        undoNewChat();
+        if (isShown()) {
+          // Take it off the screen and put the message back in the box.
           removeExchange();
           seedComposer(content);
           setError(describeSendError(err));
         }
       } finally {
-        replyStreams.current.delete(requestViewRevision);
-        setStreamingViews((views) => views.filter((view) => view !== requestViewRevision));
+        liveReplies.current.delete(replyId);
+        syncLiveReplies();
       }
     },
-    [isAuthenticated, loadChats, loadMessages, handleAuthError, seedComposer, refreshUser],
+    [isAuthenticated, loadChats, loadMessages, handleAuthError, seedComposer, refreshUser, syncLiveReplies],
   );
 
   // Stop button: ends the reply on the current screen, keeping what was written.
   const handleStop = useCallback(() => {
-    replyStreams.current.get(activeViewRevision.current)?.abort();
+    for (const live of liveReplies.current.values()) {
+      if (live.ownerView === activeViewRevision.current) live.controller.abort();
+    }
   }, []);
 
   const handleExampleClick = useCallback((text: string) => {
     seedComposer(text + ' ');
   }, [seedComposer]);
-
-  // Reply to part of an answer: the start of it is quoted in the message box.
-  const handleQuote = useCallback(
-    (text: string) => {
-      const flat = text.replace(/\s+/g, ' ').trim();
-      const excerpt = flat.length > 280 ? `${flat.slice(0, 280)}…` : flat;
-      seedComposer(`> ${excerpt}\n\n`);
-    },
-    [seedComposer],
-  );
 
   // Put one of your own messages back in the box to edit and send again.
   const handleReuse = useCallback((text: string) => seedComposer(text), [seedComposer]);
@@ -727,6 +826,7 @@ export function ChatPage() {
 
   const composer = (
     <MessageInput
+      draftKey={activeChatId ?? NEW_CHAT_DRAFT}
       onSend={handleSend}
       onStop={handleStop}
       disabled={checkingSession}
@@ -817,7 +917,7 @@ export function ChatPage() {
           </button>
           {isAuthenticated && sidebarCollapsed && (
             <button
-              onClick={handleNewChat}
+              onClick={() => handleNewChat()}
               className="icon-button hidden md:flex"
               aria-label="Start a new chat"
               title="New chat"
@@ -881,7 +981,7 @@ export function ChatPage() {
               </button>
             )}
             {isAuthenticated && (
-              <button onClick={handleNewChat} className="icon-button md:hidden" aria-label="New chat">
+              <button onClick={() => handleNewChat()} className="icon-button md:hidden" aria-label="New chat">
                 <PenSquare className="h-[18px] w-[18px]" />
               </button>
             )}
@@ -902,7 +1002,6 @@ export function ChatPage() {
               errorMessage={error}
               onDismissError={() => setError(null)}
               onFollowUp={handleSend}
-              onQuote={handleQuote}
               onReuse={handleReuse}
             />
           )}

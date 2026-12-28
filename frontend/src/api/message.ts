@@ -171,8 +171,8 @@ export interface StreamReplyOptions {
   content: string;
   model?: string;
   signal: AbortSignal;
-  /** The id of the chat the reply belongs to, as soon as the server knows it. */
-  onChatId?: (chatId: string) => void;
+  /** The chat the reply belongs to, as soon as the server has it (a new chat is saved right away). */
+  onChatId?: (info: { chatId: string; isNewChat: boolean; topic?: string }) => void;
   /** Each new piece of the reply text. */
   onDelta: (text: string) => void;
 }
@@ -241,7 +241,11 @@ export async function streamReply(options: StreamReplyOptions): Promise<StreamRe
     const onEvent = ({ event, data }: StreamEvent) => {
       const obj = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
       if (event === 'meta' && typeof obj.chatId === 'string') {
-        onChatId?.(obj.chatId);
+        onChatId?.({
+          chatId: obj.chatId,
+          isNewChat: obj.isNewChat === true,
+          topic: typeof obj.topic === 'string' ? obj.topic : undefined,
+        });
       } else if (event === 'delta' && typeof obj.t === 'string') {
         onDelta(obj.t);
       } else if (event === 'done') {
@@ -265,7 +269,7 @@ export async function streamReply(options: StreamReplyOptions): Promise<StreamRe
       if (json !== undefined) {
         // An older server answered with the whole reply at once.
         const reply = readFinishedReply(json, content);
-        onChatId?.(reply.chatId);
+        onChatId?.({ chatId: reply.chatId, isNewChat: !chatId, topic: reply.topic });
         onDelta(reply.assistantMessage.content);
         return reply;
       }

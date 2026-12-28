@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, X } from 'lucide-react';
 import { MessageBubble } from './MessageBubble';
 import type { NormalizedMessage } from '@/api/message';
@@ -10,7 +10,6 @@ interface MessageListProps {
   onDismissError?: () => void;
   /** Sends a follow-up question right away (used by the quick follow-up buttons). */
   onFollowUp?: (text: string) => void;
-  onQuote?: (text: string) => void;
   onReuse?: (text: string) => void;
 }
 
@@ -19,13 +18,28 @@ const FOLLOW_DISTANCE_PX = 200;
 // Further than this from the bottom the "jump to latest" button appears.
 const JUMP_BUTTON_DISTANCE_PX = 400;
 
-// One-tap ways to continue a conversation.
-const FOLLOW_UPS = [
-  { label: 'Explain simpler', prompt: 'Can you explain that in simpler terms?' },
-  { label: 'Make it shorter', prompt: 'Can you make that shorter?' },
-  { label: 'Give an example', prompt: 'Can you give me a concrete example?' },
-  { label: 'Go deeper', prompt: 'Can you go into more detail?' },
-];
+// One-tap ways to continue a conversation. They only make sense under a real answer: a reply to
+// "hello" or a one-line fact gets none, and each chip is offered only where it fits the reply.
+const MIN_REPLY_CHARS_FOR_FOLLOW_UPS = 450;
+const LONG_REPLY_CHARS = 1100;
+
+function followUpsFor(reply: string) {
+  const hasCode = /```[\s\S]*?```/.test(reply);
+  const prose = reply.replace(/```[\s\S]*?(```|$)/g, ' ').replace(/\s+/g, ' ').trim();
+  if (prose.length < MIN_REPLY_CHARS_FOR_FOLLOW_UPS && !hasCode) return [];
+
+  const chips = [{ label: 'Explain simpler', prompt: 'Can you explain that in simpler terms?' }];
+  if (prose.length >= LONG_REPLY_CHARS) {
+    chips.push({ label: 'Make it shorter', prompt: 'Can you make that shorter?' });
+  }
+  chips.push(
+    hasCode
+      ? { label: 'Walk me through the code', prompt: 'Can you walk me through how this code works, step by step?' }
+      : { label: 'Give an example', prompt: 'Can you give me a concrete example?' },
+  );
+  chips.push({ label: 'Go deeper', prompt: 'Can you go into more detail?' });
+  return chips;
+}
 
 export function MessageList({
   messages,
@@ -33,7 +47,6 @@ export function MessageList({
   errorMessage,
   onDismissError,
   onFollowUp,
-  onQuote,
   onReuse,
 }: MessageListProps) {
   const endRef = useRef<HTMLDivElement>(null);
@@ -99,12 +112,18 @@ export function MessageList({
   }, [messages, isLoadingResponse]);
 
   const lastMessage = messages[messages.length - 1];
-  const showFollowUps =
+  const canShowFollowUps =
     !!onFollowUp &&
     !isLoadingResponse &&
     !errorMessage &&
     lastMessage?.role === 'assistant' &&
-    !lastMessage.streaming;
+    !lastMessage.streaming &&
+    !lastMessage.stopped;
+  const followUps = useMemo(
+    () => (canShowFollowUps && lastMessage ? followUpsFor(lastMessage.content) : []),
+    [canShowFollowUps, lastMessage],
+  );
+  const showFollowUps = followUps.length > 0;
   return (
     <div className="relative flex min-h-0 w-full min-w-0 flex-1 flex-col">
       <div
@@ -118,7 +137,7 @@ export function MessageList({
               key={msg.id}
               message={msg}
               className={enteringIds.has(msg.id) ? 'message-enter' : undefined}
-              onQuote={onQuote}
+              isLast={msg.id === lastMessage?.id && msg.role === 'assistant'}
               onReuse={onReuse}
             />
           ))}
@@ -130,8 +149,9 @@ export function MessageList({
               aria-label="Follow-up suggestions"
               role="group"
             >
-              <div className="mx-auto flex w-full max-w-4xl flex-wrap gap-2">
-                {FOLLOW_UPS.map((item) => (
+              {/* Indented by the avatar (30px) plus its gap, so the chips line up with the reply text. */}
+              <div className="mx-auto flex w-full max-w-4xl flex-wrap gap-2 pl-[42px] sm:pl-[46px]">
+                {followUps.map((item) => (
                   <button
                     key={item.label}
                     type="button"

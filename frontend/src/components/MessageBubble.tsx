@@ -1,15 +1,15 @@
-import { Copy, Check, Volume2, VolumeX, Quote, Pencil } from 'lucide-react';
-import { Suspense, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Copy, Pencil, Square, Volume2 } from 'lucide-react';
+import { Suspense, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { LazyMarkdownRenderer } from '@/lib/lazyParts';
-import { LoadingIndicator } from './LoadingIndicator';
+import { ThinkingIndicator } from './LoadingIndicator';
 import type { NormalizedMessage } from '@/api/message';
 import { BrandMark } from './BrandMark';
 
 interface MessageBubbleProps {
   message: NormalizedMessage;
   className?: string;
-  /** Puts a quote of this reply into the message box, so the user can reply to part of it. */
-  onQuote?: (text: string) => void;
+  /** The newest reply keeps its buttons visible; older ones show them on hover. */
+  isLast?: boolean;
   /** Puts this message back into the message box so it can be edited and sent again. */
   onReuse?: (text: string) => void;
 }
@@ -36,25 +36,57 @@ function formatTime(value?: string): string | null {
   return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
-const actionButtonClass =
-  'press inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800 focus-visible:opacity-100 dark:text-gray-400 dark:hover:bg-white/[0.06] dark:hover:text-gray-200';
+// Small icon buttons under a message. The label shows as a tooltip and is read by screen readers.
+function ActionButton({
+  label,
+  onClick,
+  pressed,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  pressed?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <button type="button" onClick={onClick} className="msg-action" aria-label={label} title={label} aria-pressed={pressed}>
+      {children}
+    </button>
+  );
+}
 
-const userActionClass =
-  'press flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg text-gray-400 opacity-0 transition-opacity hover:bg-gray-100 hover:text-gray-700 focus-visible:opacity-100 group-hover:opacity-100 dark:hover:bg-white/[0.06] dark:hover:text-gray-200 [@media(hover:none)]:hidden';
+// Copies text and shows a tick for two seconds.
+function useCopy(text: string) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef(0);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const copy = useCallback(() => {
+    if (!text) return;
+    navigator.clipboard.writeText(text).then(
+      () => {
+        setCopied(true);
+        window.clearTimeout(timer.current);
+        timer.current = window.setTimeout(() => setCopied(false), 2000);
+      },
+      () => setCopied(false),
+    );
+  }, [text]);
+  return { copied, copy };
+}
 
 export const MessageBubble = memo(function MessageBubble({
   message,
   className,
-  onQuote,
+  isLast = false,
   onReuse,
 }: MessageBubbleProps) {
-  const [copied, setCopied] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const isSpeakingRef = useRef(false);
+  const { copied, copy } = useCopy(message.content);
 
   const isUser = message.role === 'user';
-  // A reply that is still being written: the thinking dots until the first words arrive, then the
-  // text with a caret. Copy, Quote and Read aloud appear once it is complete.
+  // A reply that is still being written: the thinking animation until the first words arrive, then
+  // the text with a caret. The buttons appear once it is complete.
   const isStreaming = Boolean(message.streaming);
   const isWaitingForFirstWords = isStreaming && !message.content;
   const timeLabel = useMemo(() => formatTime(message.createdAt), [message.createdAt]);
@@ -66,18 +98,6 @@ export const MessageBubble = memo(function MessageBubble({
     },
     [],
   );
-
-  const handleCopy = () => {
-    if (!message.content) return;
-
-    navigator.clipboard.writeText(message.content).then(
-      () => {
-        setCopied(true);
-        window.setTimeout(() => setCopied(false), 2000);
-      },
-      () => setCopied(false),
-    );
-  };
 
   const handleSpeak = useCallback(() => {
     if (!CAN_SPEAK) return;
@@ -108,17 +128,24 @@ export const MessageBubble = memo(function MessageBubble({
     window.speechSynthesis.speak(utterance);
   }, [message.content]);
 
-  if (isWaitingForFirstWords) {
+  if (isUser) {
     return (
-      <div className={`conversation-message px-4 py-5 sm:px-6 ${className || ''}`} data-streaming="true">
-        <div className="mx-auto max-w-4xl">
-          <div className="mb-3 flex items-center gap-2">
-            <BrandMark className="h-6 w-6 rounded-lg shadow-sm ring-1 ring-black/5 dark:ring-white/10" />
-            <span className="text-xs font-semibold tracking-wide text-gray-700 dark:text-gray-200">
-              Sova
-            </span>
+      <div className={`conversation-message group px-4 py-3 sm:px-6 ${className || ''}`}>
+        <div className="mx-auto flex max-w-4xl flex-col items-end">
+          <div className="user-message max-w-[85%] rounded-[22px] rounded-br-md px-[18px] py-2.5 sm:max-w-[72%]">
+            <p className="whitespace-pre-wrap break-words">{message.content}</p>
           </div>
-          <LoadingIndicator />
+          <div className="msg-actions msg-actions-hover mt-1 flex items-center gap-0.5">
+            {timeLabel && <span className="mr-1 text-[11px] text-gray-400 dark:text-gray-500">{timeLabel}</span>}
+            {onReuse && (
+              <ActionButton label="Edit and send again" onClick={() => onReuse(message.content)}>
+                <Pencil className="h-3.5 w-3.5" />
+              </ActionButton>
+            )}
+            <ActionButton label={copied ? 'Copied' : 'Copy'} onClick={copy}>
+              {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+            </ActionButton>
+          </div>
         </div>
       </div>
     );
@@ -130,121 +157,42 @@ export const MessageBubble = memo(function MessageBubble({
       // Marks a reply that is still being written (also used by the tests).
       data-streaming={isStreaming ? 'true' : undefined}
     >
-      <div className="mx-auto max-w-4xl">
-        {isUser ? (
-          <div className="flex items-center justify-end gap-0.5">
-            {onReuse && (
-              <button
-                type="button"
-                onClick={() => onReuse(message.content)}
-                className={userActionClass}
-                aria-label="Edit and resend"
-                title="Edit and resend"
-              >
-                <Pencil className="h-3.5 w-3.5" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={handleCopy}
-              className={userActionClass}
-              aria-label={copied ? 'Copied' : 'Copy your message'}
-              title="Copy"
-            >
-              {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-            </button>
-            <div className="user-message ml-1 max-w-[88%] rounded-[22px] rounded-br-[8px] px-5 py-3 text-[15px] leading-7 sm:max-w-[78%]">
-              <p className="whitespace-pre-wrap break-words">{message.content}</p>
-            </div>
-          </div>
-        ) : (
-          <>
-            <div className="mb-2.5 flex items-center gap-2">
-              <BrandMark className="h-6 w-6 rounded-lg shadow-sm ring-1 ring-black/5 dark:ring-white/10" />
-              <span className="text-xs font-semibold tracking-wide text-gray-700 dark:text-gray-200">
-                Sova
-              </span>
-              {timeLabel && (
-                <span className="text-[11px] text-gray-400 dark:text-gray-500">{timeLabel}</span>
-              )}
-            </div>
+      <div className="mx-auto flex max-w-4xl gap-3 sm:gap-4">
+        <div className={`assistant-avatar ${isWaitingForFirstWords ? 'is-thinking' : ''}`} aria-hidden="true">
+          <BrandMark className="h-[18px] w-[18px]" />
+        </div>
 
-            <div
-              className={`assistant-message-content min-w-0 text-[15px] leading-[1.8] text-gray-800 dark:text-gray-200 ${
-                isStreaming ? 'is-streaming' : ''
-              }`}
-            >
-              {message.content && (
-                <Suspense fallback={<div className="whitespace-pre-wrap">{message.content}</div>}>
+        <div className="min-w-0 flex-1 pt-[3px]">
+          {isWaitingForFirstWords ? (
+            <ThinkingIndicator />
+          ) : (
+            <>
+              <div
+                className={`assistant-message-content min-w-0 ${isStreaming ? 'is-streaming' : ''}`}
+              >
+                <Suspense fallback={<div className="markdown-body whitespace-pre-wrap">{message.content}</div>}>
                   {/* Code colouring is the slow part, so it waits until the reply is complete. */}
                   <LazyMarkdownRenderer content={message.content} highlight={!isStreaming} />
                 </Suspense>
-              )}
-
-            </div>
-
-            {message.stopped && !isStreaming && (
-              <p className="mt-1.5 text-[12px] italic text-gray-400 dark:text-gray-500">Stopped</p>
-            )}
-
-            {message.content && !isStreaming && (
-              <div className="mt-2 flex flex-wrap items-center gap-1 sm:opacity-0 sm:transition-opacity sm:group-hover:opacity-100 sm:focus-within:opacity-100">
-                <button
-                  type="button"
-                  onClick={handleCopy}
-                  className={actionButtonClass}
-                  aria-label="Copy message"
-                >
-                  {copied ? (
-                    <>
-                      <Check className="h-3.5 w-3.5" />
-                      <span>Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5" />
-                      <span>Copy</span>
-                    </>
-                  )}
-                </button>
-
-                {onQuote && (
-                  <button
-                    type="button"
-                    onClick={() => onQuote(message.content)}
-                    className={actionButtonClass}
-                    aria-label="Quote this reply"
-                  >
-                    <Quote className="h-3.5 w-3.5" />
-                    <span>Quote</span>
-                  </button>
-                )}
-
-                {CAN_SPEAK && (
-                  <button
-                    type="button"
-                    onClick={handleSpeak}
-                    className={actionButtonClass}
-                    aria-label={speaking ? 'Stop reading aloud' : 'Read aloud'}
-                    aria-pressed={speaking}
-                  >
-                    {speaking ? (
-                      <>
-                        <VolumeX className="h-3.5 w-3.5" />
-                        <span>Stop</span>
-                      </>
-                    ) : (
-                      <>
-                        <Volume2 className="h-3.5 w-3.5" />
-                        <span>Read aloud</span>
-                      </>
-                    )}
-                  </button>
-                )}
               </div>
-            )}
-          </>
-        )}
+
+              {!isStreaming && message.content && (
+                <div className={`msg-actions mt-2 flex items-center gap-0.5 ${isLast ? '' : 'msg-actions-hover'}`}>
+                  <ActionButton label={copied ? 'Copied' : 'Copy'} onClick={copy}>
+                    {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                  </ActionButton>
+                  {CAN_SPEAK && (
+                    <ActionButton label={speaking ? 'Stop reading' : 'Read aloud'} onClick={handleSpeak} pressed={speaking}>
+                      {speaking ? <Square className="h-3.5 w-3.5" fill="currentColor" strokeWidth={0} /> : <Volume2 className="h-4 w-4" />}
+                    </ActionButton>
+                  )}
+                  {message.stopped && <span className="ml-1.5 text-[12px] text-gray-400 dark:text-gray-500">Stopped</span>}
+                  {timeLabel && <span className="ml-1.5 text-[11px] text-gray-400 dark:text-gray-500">{timeLabel}</span>}
+                </div>
+              )}
+            </>
+          )}
+        </div>
       </div>
     </div>
   );

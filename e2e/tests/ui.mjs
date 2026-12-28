@@ -165,33 +165,52 @@ try {
 
     // follow-up chips
     await page.waitForSelector("[aria-label='Follow-up suggestions'] button", { timeout: 8000 });
-    check("follow-up suggestions appear under the reply", await page.locator("[aria-label='Follow-up suggestions'] button").count() === 4);
-    await page.getByRole("button", { name: "Make it shorter" }).click();
+    check("follow-up suggestions appear under the reply", await page.locator("[aria-label='Follow-up suggestions'] button").count() >= 3);
+    check("a reply with code offers to walk through the code", await page.getByRole("button", { name: "Walk me through the code" }).count() === 1);
+    await page.getByRole("button", { name: "Explain simpler" }).click();
     await page.waitForFunction(() => document.querySelectorAll(".user-message").length >= 2, null, { timeout: 15000 });
-    check("tapping a follow-up sends it", /shorter/.test(await page.locator(".user-message").nth(1).innerText()));
+    check("tapping a follow-up sends it", /simpler/.test(await page.locator(".user-message").nth(1).innerText()));
     await waitReply(page, 2);
     await waitTypingDone(page);
 
-    // quote a reply
-    await page.locator(".assistant-message-content").first().hover();
-    await page.getByLabel("Quote this reply").first().click();
-    await page.waitForTimeout(300);
-    check("Quote puts the reply in the box with > marks", (await page.getByLabel("Message input").inputValue()).startsWith("> "));
-    await page.getByLabel("Message input").fill("");
+    // the Quote button is gone; replies offer Copy and Read aloud
+    check("no Quote button any more", await page.getByLabel("Quote this reply").count() === 0);
+    check("replies have a Copy button", await page.locator(".msg-actions").last().getByRole("button", { name: "Copy" }).count() === 1);
 
     // edit and resend
     await page.locator(".user-message").first().hover();
-    await page.getByLabel("Edit and resend").first().click();
+    await page.getByLabel("Edit and send again").first().click();
     await page.waitForTimeout(300);
     check("Edit puts the message back in the box", /Goa/.test(await page.getByLabel("Message input").inputValue()));
     await page.getByLabel("Message input").fill("");
 
-    // draft persists across reload
-    await page.getByLabel("Message input").fill("my unsent draft");
+    // each chat keeps its own unsent text
+    const input = page.getByLabel("Message input");
+    const goaChat = page.locator("aside").getByText(/Goa/).first();
+    await input.fill("draft for the Goa chat");
+    await page.locator("aside").getByRole("button", { name: /new chat/i }).first().click();
+    await page.waitForTimeout(300);
+    check("a draft does not follow you into a new chat", (await input.inputValue()) === "", await input.inputValue());
+    await input.fill("draft for the new chat");
+    await goaChat.click();
+    await page.waitForTimeout(500);
+    check("going back to a chat brings back its own draft", (await input.inputValue()) === "draft for the Goa chat", await input.inputValue());
+    await page.locator("aside").getByRole("button", { name: /new chat/i }).first().click();
+    await page.waitForTimeout(300);
+    check("the new chat kept its own draft too", (await input.inputValue()) === "draft for the new chat", await input.inputValue());
+    await input.fill("");
+
+    // a chat's draft survives a page refresh
+    await goaChat.click();
+    await page.waitForTimeout(500);
     await page.reload({ waitUntil: "networkidle" });
     await page.waitForSelector("[aria-label='Message input']");
-    check("unsent draft survives a reload", (await page.getByLabel("Message input").inputValue()) === "my unsent draft");
-    await page.getByLabel("Message input").fill("");
+    await page.waitForFunction(() => document.querySelectorAll(".user-message").length > 0, null, { timeout: 10000 }).catch(() => {});
+    check("after a refresh the same chat is open again", /Goa/.test(await page.locator(".user-message").first().innerText().catch(() => "")));
+    check("unsent draft survives a reload", (await input.inputValue()) === "draft for the Goa chat", await input.inputValue());
+    await input.fill("");
+    await page.locator("aside").getByRole("button", { name: /new chat/i }).first().click();
+    await page.waitForTimeout(300);
 
     // ArrowUp recalls the last sent message
     await page.getByLabel("Message input").focus();
