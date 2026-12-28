@@ -1,10 +1,11 @@
 {
-  "name": "project_gpt",
+  "name": "sova-backend",
   "version": "1.0.0",
+  "private": true,
   "engines": {
     "node": ">=20.19.0"
   },
-  "description": "",
+  "description": "Sova AI backend: Express API with MongoDB, Redis and OpenRouter",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

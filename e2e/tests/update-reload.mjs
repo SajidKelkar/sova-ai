@@ -1,0 +1,36 @@
+import { chromium } from "playwright";
+const b = await chromium.launch();
+const results = []; const check = (n, ok, d = "") => { results.push(ok); console.log(ok ? "PASS" : "FAIL", n, ok ? "" : "-> " + d); };
+const ctx = await b.newContext({ viewport: { width: 1280, height: 800 } });
+const page = await ctx.newPage();
+let blocked = 0, loads = 0;
+page.on("load", () => loads++);
+await page.goto("http://localhost:5173/", { waitUntil: "networkidle" });
+await page.locator(".auth-pill-signup").click();
+await page.fill("#signup-name", "Deploy Test"); const lastEmail = `dep${Date.now()}@t.com`; await page.fill("#signup-email", lastEmail); await page.fill("#signup-password", "Str0ng!Passw0rd");
+await page.getByRole("dialog").locator("form button[type=submit]").click(); await page.waitForSelector("aside >> text=New Chat");
+// simulate a deploy: the old file name now 404s (only for a fresh page, before it was cached)
+await page.route(/MarkdownRenderer-.*\.js/, (route) => { if (blocked < 2) { blocked++; return route.fulfill({ status: 404, body: "gone" }); } return route.continue(); });
+await page.reload({ waitUntil: "networkidle" }); const loadsBefore = loads;
+await page.getByLabel("Message input").fill("hello after deploy"); await page.keyboard.press("Enter");
+await page.waitForTimeout(6000);
+check("after a deploy, a missing file makes the page reload once", blocked >= 1 && loads > loadsBefore, `blocked ${blocked}, reloaded ${loads > loadsBefore}`);
+check("no error screen after the reload", (await page.locator("text=Something went wrong").count()) === 0);
+await page.getByLabel("Message input").fill("second message"); await page.keyboard.press("Enter");
+await page.waitForSelector(".assistant-message-content .markdown-body", { timeout: 20000 }).then(() => check("replies are formatted after the reload", true)).catch(() => check("replies are formatted after the reload", false));
+// ---- network drop (not a deploy): no reload, reply readable as plain text, no error screen ----
+const ctx2 = await b.newContext({ viewport: { width: 1280, height: 800 } });
+const p2 = await ctx2.newPage(); let loads2 = 0; p2.on("load", () => loads2++);
+await p2.goto("http://localhost:5173/", { waitUntil: "networkidle" });
+await p2.locator(".auth-pill-login").click(); await p2.fill("#login-email", lastEmail); await p2.fill("#login-password", "Str0ng!Passw0rd");
+await p2.getByRole("dialog").locator("form button[type=submit]").click(); await p2.waitForSelector("aside >> text=New Chat");
+await p2.route(/MarkdownRenderer-.*\.js/, (route) => route.abort("internetdisconnected"));
+await p2.route((url) => url.pathname === "/" && url.port === "5173", (route) => route.request().method() === "HEAD" ? route.abort("internetdisconnected") : route.continue());
+await p2.reload({ waitUntil: "networkidle" }); const before2 = loads2;
+await p2.getByLabel("Message input").fill("hello while the connection is flaky"); await p2.keyboard.press("Enter");
+await p2.waitForSelector(".assistant-message-content", { timeout: 20000 }); await p2.waitForTimeout(4000);
+check("network drop: the page does not reload", !(loads2 > before2));
+check("network drop: no error screen", (await p2.locator("text=Something went wrong").count()) === 0);
+check("network drop: the reply is still readable (plain text)", /Mock reply/.test(await p2.locator(".assistant-message-content").first().innerText()));
+console.log(results.every(Boolean) ? "ALL UPDATE-RELOAD CHECKS PASSED" : "SOME UPDATE-RELOAD CHECKS FAILED");
+await b.close();

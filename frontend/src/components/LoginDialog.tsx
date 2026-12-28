@@ -91,9 +91,9 @@ export function LoginDialog({ onClose, onNavigate, onSuccess }: LoginDialogProps
       aria-modal="true"
       aria-labelledby="login-title"
     >
-      <div className="absolute inset-0 bg-black/45 backdrop-blur-[10px]" onClick={onClose} />
+      <div className="overlay-in absolute inset-0 bg-black/45 backdrop-blur-[10px]" onClick={onClose} />
 
-      <div className="fade-up relative max-h-[calc(100dvh-2rem)] w-full max-w-[420px] overflow-y-auto rounded-[26px] border border-gray-200/80 bg-white/90 backdrop-blur-2xl p-7 shadow-[0_28px_90px_rgba(0,0,0,0.2)] dark:border-white/[0.1] dark:bg-[#1c1c1f]/85 sm:p-8">
+      <div className="dialog-in relative max-h-[calc(100dvh-2rem)] w-full max-w-[420px] overflow-y-auto rounded-[26px] border border-gray-200/80 bg-white/90 backdrop-blur-2xl p-7 shadow-[0_28px_90px_rgba(0,0,0,0.2)] dark:border-white/[0.1] dark:bg-[#1c1c1f]/85 sm:p-8">
         {googleSigningIn && <SigningInOverlay />}
         <button
           onClick={onClose}

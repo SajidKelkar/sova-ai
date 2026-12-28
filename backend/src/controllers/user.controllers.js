@@ -374,9 +374,16 @@ export const googleSignIn = async (req,res) =>{
 
         let user = await User.findOne({ googleId: identity.googleId });
         if (!user) {
-            if (await User.exists({ email: identity.email })) {
+            const sameEmail = await User.findOne({ email: identity.email });
+            // The same Google account may have been created a moment ago by a sign-in running at the
+            // same time (after our lookup above). Any other account with this email is someone else's.
+            if (sameEmail && sameEmail.googleId === identity.googleId) {
+                user = sameEmail;
+            } else if (sameEmail) {
                 return res.status(409).json({ message: ACCOUNT_EXISTS_MESSAGE, code: "ACCOUNT_EXISTS" });
             }
+        }
+        if (!user) {
             try {
                 user = await User.create({
                     name: nameFromGoogle(identity.name, identity.email),

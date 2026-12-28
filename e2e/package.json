@@ -1,0 +1,16 @@
+{
+  "name": "sova-e2e",
+  "version": "1.0.0",
+  "private": true,
+  "description": "End-to-end and API test suites for Sova AI (Playwright + an in-memory test backend).",
+  "type": "module",
+  "scripts": {
+    "server": "node harness/server.mjs",
+    "test": "node run-all.mjs",
+    "test:live": "node tests/live-smoke.mjs"
+  },
+  "devDependencies": {
+    "mongodb-memory-server": "^12.1.0",
+    "playwright": "^1.66.1"
+  }
+}

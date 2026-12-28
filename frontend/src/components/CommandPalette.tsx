@@ -190,9 +190,9 @@ export function CommandPalette({
       aria-label="Command menu"
       onKeyDown={handleKeyDown}
     >
-      <div className="absolute inset-0 bg-black/50 backdrop-blur-[10px]" onClick={onClose} />
+      <div className="overlay-in absolute inset-0 bg-black/50 backdrop-blur-[10px]" onClick={onClose} />
 
-      <div className="fade-up relative w-full max-w-[560px] overflow-hidden rounded-2xl border border-gray-200/80 bg-white/90 backdrop-blur-2xl shadow-[0_30px_90px_rgba(0,0,0,0.3)] dark:border-white/[0.1] dark:bg-[#1c1c1f]/85">
+      <div className="dialog-in relative w-full max-w-[560px] overflow-hidden rounded-2xl border border-gray-200/80 bg-white/90 backdrop-blur-2xl shadow-[0_30px_90px_rgba(0,0,0,0.3)] dark:border-white/[0.1] dark:bg-[#1c1c1f]/85">
         <div className="flex items-center gap-3 border-b border-gray-100 px-4 dark:border-white/[0.07]">
           <Search className="h-4 w-4 flex-shrink-0 text-gray-400" />
           <input

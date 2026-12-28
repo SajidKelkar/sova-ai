@@ -315,6 +315,13 @@ export function ChatPage() {
     }
   }, [status, loadChats]);
 
+  // A returning user may open Log in while the (slow) session check is still running. If the check
+  // then finds they are signed in after all, close the dialog; a message they typed is still sent.
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    authSucceeded.current = false;
+    setAuthModal(null);
+  }, [isAuthenticated]);
   // When user logs out, clear private state
   useEffect(() => {
     if (wasAuthenticated.current && !isAuthenticated) {

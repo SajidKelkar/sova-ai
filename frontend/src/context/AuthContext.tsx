@@ -51,21 +51,20 @@ function wait(ms: number) {
 // instead of waiting for the server, which can take a while to wake up.
 const SESSION_HINT_KEY = 'sova-signed-in';
 
-// '1' = signed in last time, '0' = signed out. Without the hint, someone who has used Sova on this
-// device before (any other saved setting) might still be signed in, so they wait for the check;
-// only a brand-new visitor is shown as a guest straight away.
+// '1' = signed in last time. Everyone else (new visitors, people who signed out, people who only
+// changed the theme) sees Log in / Sign up at once. Other saved settings say nothing about a session.
 function hasSessionHint(): boolean {
   try {
-    const hint = localStorage.getItem(SESSION_HINT_KEY);
-    if (hint !== null) return hint === '1';
-    for (let i = 0; i < localStorage.length; i += 1) {
-      if (localStorage.key(i)?.startsWith('sova-')) return true;
-    }
-    return false;
+    return localStorage.getItem(SESSION_HINT_KEY) === '1';
   } catch {
-    return true; // Storage blocked: fall back to waiting for the check, as before.
+    return false; // Storage blocked: show the guest screen; the background check still signs them in.
   }
 }
+
+// Even someone who was signed in last time waits at most this long for the server. After that they
+// see Log in / Sign up, and the check, still running, switches them to signed in when it answers.
+// The free server can take 30-60 s to wake up, which is far too long to show nothing.
+const MAX_CHECKING_MS = 2000;
 
 function setSessionHint(signedIn: boolean) {
   try {
@@ -88,36 +87,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const isLatest = () => checkId === latestCheck.current;
     // A guest (no hint) is not told about a failed background check: they were never signed in.
     const expectSession = hasSessionHint();
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        const data = await getProfile();
-        const profile = normalizeProfile(data);
-        const signedIn = Boolean(profile && (profile._id || profile.id || profile.email));
-        if (!isLatest()) return signedIn;
-        setSessionHint(signedIn);
-        setUser(signedIn ? profile : null);
-        setStatus(signedIn ? 'authenticated' : 'unauthenticated');
-        setAuthError(null);
-        return signedIn;
-      } catch (err) {
-        if (attempt < MAX_SESSION_CHECK_RETRIES && isTemporaryFailure(err) && isLatest()) {
-          await wait(1500 * (attempt + 1));
-          continue;
+    const stopWaiting = window.setTimeout(() => {
+      if (isLatest()) setStatus((current) => (current === 'checking' ? 'unauthenticated' : current));
+    }, MAX_CHECKING_MS);
+    try {
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          const data = await getProfile();
+          const profile = normalizeProfile(data);
+          const signedIn = Boolean(profile && (profile._id || profile.id || profile.email));
+          if (!isLatest()) return signedIn;
+          setSessionHint(signedIn);
+          setUser(signedIn ? profile : null);
+          setStatus(signedIn ? 'authenticated' : 'unauthenticated');
+          setAuthError(null);
+          return signedIn;
+        } catch (err) {
+          if (attempt < MAX_SESSION_CHECK_RETRIES && isTemporaryFailure(err) && isLatest()) {
+            await wait(1500 * (attempt + 1));
+            continue;
+          }
+          if (!isLatest()) return false;
+          // Only a definite "not signed in" clears the hint; a sleeping server does not.
+          if (isAuthError(err)) setSessionHint(false);
+          setUser(null);
+          setStatus('unauthenticated');
+          setAuthError(
+            isAuthError(err) || !expectSession
+              ? null
+              : err instanceof Error
+                ? err.message
+                : 'Unable to verify your session. Please try again.',
+          );
+          return false;
         }
-        if (!isLatest()) return false;
-        // Only a definite "not signed in" clears the hint; a sleeping server does not.
-        if (isAuthError(err)) setSessionHint(false);
-        setUser(null);
-        setStatus('unauthenticated');
-        setAuthError(
-          isAuthError(err) || !expectSession
-            ? null
-            : err instanceof Error
-              ? err.message
-              : 'Unable to verify your session. Please try again.',
-        );
-        return false;
       }
+    } finally {
+      window.clearTimeout(stopWaiting);
     }
   }, []);
   const refreshUser = useCallback(async () => {

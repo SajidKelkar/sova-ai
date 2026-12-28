@@ -58,7 +58,7 @@ export function ChatMenu({ onCopy, onExport, onDelete }: ChatMenuProps) {
       {open && (
         <div
           role="menu"
-          className="fade-up absolute right-0 top-[calc(100%+6px)] z-40 w-56 overflow-hidden rounded-xl border border-gray-200/80 bg-white p-1 shadow-[0_16px_40px_rgba(0,0,0,0.16)] dark:border-white/[0.08] dark:bg-[#1f1f23] dark:shadow-[0_16px_40px_rgba(0,0,0,0.4)]"
+          className="dialog-in absolute right-0 top-[calc(100%+6px)] z-40 w-56 overflow-hidden rounded-xl border border-gray-200/80 bg-white p-1 shadow-[0_16px_40px_rgba(0,0,0,0.16)] dark:border-white/[0.08] dark:bg-[#1f1f23] dark:shadow-[0_16px_40px_rgba(0,0,0,0.4)]"
         >
           <button role="menuitem" type="button" onClick={choose(onCopy)} className={itemClass}>
             <Copy className="h-4 w-4 text-gray-400" />

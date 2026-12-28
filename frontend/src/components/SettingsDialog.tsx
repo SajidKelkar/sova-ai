@@ -807,8 +807,8 @@ export function SettingsDialog({
 
   return (
     <div className="fixed inset-0 z-50 flex items-stretch justify-center sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-      <div className="absolute inset-0 bg-black/45 backdrop-blur-[10px]" onClick={onClose} />
-      <div className="fade-up relative flex h-[100dvh] w-full flex-col overflow-hidden border-gray-200/80 bg-white shadow-[0_28px_90px_rgba(0,0,0,0.25)] dark:border-white/[0.1] dark:bg-[#1c1c1f] sm:h-[min(620px,calc(100dvh-2rem))] sm:max-w-[780px] sm:flex-row sm:rounded-[26px] sm:border">
+      <div className="overlay-in absolute inset-0 bg-black/45 backdrop-blur-[10px]" onClick={onClose} />
+      <div className="dialog-in relative flex h-[100dvh] w-full flex-col overflow-hidden border-gray-200/80 bg-white shadow-[0_28px_90px_rgba(0,0,0,0.25)] dark:border-white/[0.1] dark:bg-[#1c1c1f] sm:h-[min(620px,calc(100dvh-2rem))] sm:max-w-[780px] sm:flex-row sm:rounded-[26px] sm:border">
         {/* Section list: a side column on larger screens, a scrolling tab row on phones */}
         <div className="flex-shrink-0 border-b border-gray-100 dark:border-white/[0.07] sm:w-[210px] sm:border-b-0 sm:border-r sm:bg-black/[0.015] sm:dark:bg-white/[0.015]">
           <div className="flex items-center justify-between px-5 pb-2 pt-5 sm:px-5 sm:pb-4 sm:pt-6">

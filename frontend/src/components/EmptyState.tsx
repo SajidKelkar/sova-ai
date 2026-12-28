@@ -46,7 +46,7 @@ export function EmptyState({ onExampleClick, name, children }: EmptyStateProps) 
       </div>
 
       {children && (
-        <div className="fade-up relative mb-6 w-full max-w-3xl" style={{ animationDelay: '120ms' }}>
+        <div className="fade-up relative mb-6 w-full max-w-3xl" style={{ animationDelay: '60ms' }}>
           {children}
         </div>
       )}
@@ -59,7 +59,7 @@ export function EmptyState({ onExampleClick, name, children }: EmptyStateProps) 
               type="button"
               onClick={() => onExampleClick(prompt)}
               onPointerMove={(event) => trackPointer(event, '--cx', '--cy')}
-              style={{ animationDelay: `${180 + index * 70}ms` }}
+              style={{ animationDelay: `${100 + index * 40}ms` }}
               className={`suggestion-card glow-card press fade-up group flex items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_14px_30px_-16px_rgba(0,0,0,0.55)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-500 ${
                 index === VISIBLE_SUGGESTIONS - 1 ? 'max-sm:hidden' : ''
               }`}
@@ -82,7 +82,7 @@ export function EmptyState({ onExampleClick, name, children }: EmptyStateProps) 
           ))}
         </div>
 
-        <div className="fade-up mt-5 flex justify-center" style={{ animationDelay: '480ms' }}>
+        <div className="fade-up mt-5 flex justify-center" style={{ animationDelay: '280ms' }}>
           <button
             type="button"
             onClick={() => onExampleClick(SUGGESTIONS[Math.floor(Math.random() * SUGGESTIONS.length)].prompt)}
