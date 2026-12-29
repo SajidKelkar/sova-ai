@@ -327,3 +327,19 @@ test("a retired model (404/410) is skipped on the next messages", async () => {
         }));
     } finally { close(gemini); close(groq); }
 });
+
+test("Gemini answers first when it has a key; AI_PROVIDER_ORDER can change that", async () => {
+    let openRouterCalled = false;
+    const gemini = await startServer((_req, res) => sseReply(res, ["from gemini"]));
+    try {
+        await withEnv({ GEMINI_API_KEY: "g", GROQ_API_KEY: "", AI_PROVIDER_ORDER: "" }, () => routeFetch({ [GEMINI]: urlOf(gemini) }, async () => {
+            const first = await withOpenRouter(async () => { openRouterCalled = true; return openRouterStreams(["or"])(); }, () => streamWithFallback({ model: "m", messages }));
+            assert.equal(first.provider, "gemini");
+            assert.equal(openRouterCalled, false);
+        }));
+        await withEnv({ GEMINI_API_KEY: "g", GROQ_API_KEY: "", AI_PROVIDER_ORDER: "openrouter, gemini" }, () => routeFetch({ [GEMINI]: urlOf(gemini) }, async () => {
+            const second = await withOpenRouter(openRouterStreams(["from openrouter"]), () => streamWithFallback({ model: "m", messages }));
+            assert.equal(second.provider, "openrouter");
+        }));
+    } finally { close(gemini); }
+});

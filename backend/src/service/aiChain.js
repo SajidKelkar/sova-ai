@@ -126,8 +126,18 @@ export const streamWithFallback = async ({ model, messages, signal, onDelta }) =
         }))
     ];
 
+    // Order: AI_PROVIDER_ORDER (comma-separated names) if set, otherwise Gemini first when it has a key
+    // (fast, good answers on its free tier), then OpenRouter, Groq and Cloudflare. Unknown names are
+    // ignored and providers not named keep their place after the named ones.
+    const order = (env("AI_PROVIDER_ORDER") || "gemini,openrouter,groq,cloudflare")
+        .split(",")
+        .map((name) => name.trim().toLowerCase())
+        .filter(Boolean);
+    const rank = (name) => (order.includes(name) ? order.indexOf(name) : order.length);
+    const sorted = [...steps].sort((a, b) => rank(a.name) - rank(b.name));
+
     // Providers that are cooling down go to the back, but are still tried if nothing else works.
-    const ordered = [...steps.filter((s) => !isCoolingDown(s.name)), ...steps.filter((s) => isCoolingDown(s.name))];
+    const ordered = [...sorted.filter((s) => !isCoolingDown(s.name)), ...sorted.filter((s) => isCoolingDown(s.name))];
 
     let sentAnything = false;
     const forward = (piece) => {
