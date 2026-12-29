@@ -14,12 +14,15 @@
 
 ### 🤖 AI-Powered Conversations
 
-* Generate AI responses using the OpenRouter API
+* Replies stream in word by word, with a Stop button
+* Fallback chain of free AI providers: OpenRouter, then Gemini, Groq and Cloudflare Workers AI (each optional)
+* Web search with source links for questions about current events (Tavily), with daily budgets and a cache
+* The model always knows today's date in the user's time zone
 * Persistent conversations with stored message history
 * Markdown rendering for AI responses (tables, lists, quotes)
 * Syntax highlighting for code blocks, with a copy button
 * Support for GitHub-Flavored Markdown
-* Follow-up suggestions, quote and reuse a message, read a reply aloud
+* Follow-up suggestions where they help, edit and resend a message, read a reply aloud
 * Voice input (in browsers that support it)
 
 ### 💬 Conversation Management
@@ -412,7 +415,15 @@ OPENROUTER_TIMEOUT_MS=50000        # time to wait for one AI reply
 CONTEXT_CHAR_BUDGET=48000          # max prompt size in characters (older messages are dropped first)
 MAX_OUTPUT_TOKENS=                 # optional cap on reply length (unset = no cap)
 GOOGLE_CLIENT_ID=                  # Google OAuth client ID (defaults to Sova's)
+OPENROUTER_MODEL=                  # one specific free OpenRouter model instead of the random router
+GEMINI_API_KEY= / GROQ_API_KEY=    # backup AI providers (optional)
+CLOUDFLARE_ACCOUNT_ID= / CLOUDFLARE_API_TOKEN=
+TAVILY_API_KEY=                    # web search (optional)
+SEARCH_DAILY_LIMIT=30              # web searches per day for the whole site
+SEARCH_USER_DAILY_LIMIT=10         # web searches per day per user
 ```
+
+Every optional variable, with its default, is listed in `backend/.env.example`.
 
 `FRONTEND_URL` may contain several comma-separated origins.
 
@@ -595,7 +606,9 @@ with credentials enabled for authenticated requests.
 * [x] Node.js + Express backend
 * [x] MongoDB database
 * [x] Redis integration
-* [x] OpenRouter AI integration
+* [x] OpenRouter AI integration with streaming replies
+* [x] Fallback to other free AI providers
+* [x] Web search with sources
 * [x] User registration
 * [x] User login/logout
 * [x] Sign in with Google
@@ -623,8 +636,6 @@ with credentials enabled for authenticated requests.
 
 Planned improvements may include:
 
-* [ ] Streaming AI responses
-* [ ] Additional AI model options
 * [ ] Email verification and "Forgot password"
 * [ ] File and image uploads
 * [ ] More detailed usage analytics
