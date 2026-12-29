@@ -3,6 +3,8 @@ import {
   AlertCircle,
   Calendar,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Database,
   Eye,
   EyeOff,
@@ -30,7 +32,8 @@ import {
   type UserProfile,
 } from '@/api/auth';
 import { ApiError } from '@/api/client';
-import { TEXT_SIZES, useTheme } from '@/context/ThemeContext';
+import { useTheme } from '@/context/ThemeContext';
+import { TEXT_SIZES } from '@/lib/textSize';
 import { getPasswordProblem } from '@/lib/passwordRules';
 import { PasswordChecklist } from './PasswordChecklist';
 import { SegmentedControl } from './SegmentedControl';
@@ -38,13 +41,26 @@ import { GoogleButton } from './GoogleButton';
 
 export type SettingsSection = 'general' | 'profile' | 'personalization' | 'security' | 'data';
 
-const SECTIONS: { id: SettingsSection; label: string; icon: typeof User }[] = [
-  { id: 'general', label: 'General', icon: Palette },
-  { id: 'profile', label: 'Profile', icon: User },
-  { id: 'personalization', label: 'Personalization', icon: Sparkles },
-  { id: 'security', label: 'Security', icon: ShieldCheck },
-  { id: 'data', label: 'Data & account', icon: Database },
+const SECTIONS: { id: SettingsSection; label: string; summary: string; icon: typeof User }[] = [
+  { id: 'general', label: 'General', summary: 'Theme and text size', icon: Palette },
+  { id: 'profile', label: 'Profile', summary: 'Your name and details', icon: User },
+  { id: 'personalization', label: 'Personalization', summary: 'How Sova replies to you', icon: Sparkles },
+  { id: 'security', label: 'Security', summary: 'Password, Google and devices', icon: ShieldCheck },
+  { id: 'data', label: 'Data & account', summary: 'Delete chats or your account', icon: Database },
 ];
+
+// True on phone-sized screens (below the sm breakpoint), updated when the window is resized.
+const PHONE_QUERY = '(max-width: 639px)';
+function useIsPhone() {
+  const [isPhone, setIsPhone] = useState(() => typeof window !== 'undefined' && window.matchMedia(PHONE_QUERY).matches);
+  useEffect(() => {
+    const query = window.matchMedia(PHONE_QUERY);
+    const update = () => setIsPhone(query.matches);
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
+  }, []);
+  return isPhone;
+}
 
 const REPLY_STYLES: { id: ReplyStyle; label: string; hint: string }[] = [
   { id: 'balanced', label: 'Balanced', hint: 'Short by default, deeper when the question needs it.' },
@@ -90,7 +106,8 @@ function FormError({ message }: { message: string | null }) {
 function SectionHeader({ title, description }: { title: string; description: string }) {
   return (
     <div className="mb-5">
-      <h3 className="text-[17px] font-semibold tracking-tight text-gray-900 dark:text-white">{title}</h3>
+      {/* On phones the top bar already shows the title. */}
+      <h3 className="text-[17px] font-semibold tracking-tight text-gray-900 max-sm:sr-only dark:text-white">{title}</h3>
       <p className="mt-0.5 text-sm text-gray-500 dark:text-gray-400">{description}</p>
     </div>
   );
@@ -759,7 +776,7 @@ interface SettingsDialogProps {
 
 export function SettingsDialog({
   user,
-  initialSection = 'general',
+  initialSection,
   chatCount,
   isSending,
   onClose,
@@ -770,15 +787,29 @@ export function SettingsDialog({
   onDeleteAllChats,
   onDeleteAccount,
 }: SettingsDialogProps) {
-  const [section, setSection] = useState<SettingsSection>(initialSection);
+  const isPhone = useIsPhone();
+  const [section, setSection] = useState<SettingsSection>(initialSection ?? 'general');
+  // Phones show the list of sections first (unless a section was asked for), then one section at a
+  // time with a back button, like the settings app on a phone.
+  const [phoneView, setPhoneView] = useState<'list' | 'section'>(initialSection ? 'section' : 'list');
+  const showList = isPhone && phoneView === 'list';
+  const current = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0];
+
+  const openSection = (id: SettingsSection) => {
+    setSection(id);
+    setPhoneView('section');
+  };
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key !== 'Escape') return;
+      // On a phone, Escape (or a keyboard's back) first returns to the list.
+      if (isPhone && phoneView === 'section') setPhoneView('list');
+      else onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+  }, [onClose, isPhone, phoneView]);
 
   // Every section stays mounted (only hidden), so switching sections never loses typed changes.
   const panels: Record<SettingsSection, ReactNode> = {
@@ -788,7 +819,7 @@ export function SettingsDialog({
     security: (
       <SecuritySection
         user={user}
-        active={section === 'security'}
+        active={section === 'security' && !showList}
         onPasswordChanged={onPasswordChanged}
         onPasswordSet={onPasswordSet}
         onSignedOutOthers={onSignedOutOthers}
@@ -805,66 +836,104 @@ export function SettingsDialog({
     ),
   };
 
+  const closeButton = (
+    <button type="button" onClick={onClose} className="settings-icon-btn" aria-label="Close settings">
+      <X className="h-[18px] w-[18px]" />
+    </button>
+  );
+
   return (
-    <div className="fixed inset-0 z-50 flex items-stretch justify-center sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div className="fixed inset-0 z-50 flex items-stretch justify-center sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label="Settings">
       <div className="overlay-in absolute inset-0 bg-black/45 backdrop-blur-[10px]" onClick={onClose} />
       <div className="dialog-in relative flex h-[100dvh] w-full flex-col overflow-hidden border-gray-200/80 bg-white shadow-[0_28px_90px_rgba(0,0,0,0.25)] dark:border-white/[0.1] dark:bg-[#1c1c1f] sm:h-[min(620px,calc(100dvh-2rem))] sm:max-w-[780px] sm:flex-row sm:rounded-[26px] sm:border">
-        {/* Section list: a side column on larger screens, a scrolling tab row on phones */}
-        <div className="flex-shrink-0 border-b border-gray-100 dark:border-white/[0.07] sm:w-[210px] sm:border-b-0 sm:border-r sm:bg-black/[0.015] sm:dark:bg-white/[0.015]">
-          <div className="flex items-center justify-between px-5 pb-2 pt-5 sm:px-5 sm:pb-4 sm:pt-6">
-            <h2 id="settings-title" className="text-[19px] font-semibold tracking-tight text-gray-900 dark:text-white">
-              Settings
+        {/* Phones: a top bar with the title (and a back button inside a section). */}
+        {isPhone && (
+          <div className="settings-phone-bar">
+            {phoneView === 'section' ? (
+              <button type="button" onClick={() => setPhoneView('list')} className="settings-icon-btn -ml-2" aria-label="Back to settings">
+                <ChevronLeft className="h-5 w-5" />
+              </button>
+            ) : (
+              <span className="w-1" aria-hidden="true" />
+            )}
+            <h2 id="settings-title" className="min-w-0 flex-1 truncate text-[17px] font-semibold tracking-tight text-gray-900 dark:text-white">
+              {phoneView === 'section' ? current.label : 'Settings'}
             </h2>
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex h-9 w-9 items-center justify-center rounded-xl text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-white/[0.08] dark:hover:text-gray-200 sm:hidden"
-              aria-label="Close settings"
-            >
-              <X className="h-[18px] w-[18px]" />
-            </button>
+            {closeButton}
           </div>
-          <nav
-            aria-label="Settings sections"
-            className="no-scrollbar flex gap-1 overflow-x-auto px-3 pb-3 sm:flex-col sm:overflow-visible sm:px-3 sm:pb-3"
-          >
-            {SECTIONS.map(({ id, label, icon: Icon }) => {
-              const active = section === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={(event) => {
-                    setSection(id);
-                    // On phones the section list scrolls sideways: bring the chosen one fully into view.
-                    event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
-                  }}
-                  aria-current={active ? 'page' : undefined}
-                  className={`flex flex-shrink-0 items-center gap-2.5 whitespace-nowrap rounded-lg px-3 py-2 text-[13.5px] transition-colors ${
-                    active
-                      ? 'bg-black/[0.06] font-medium text-gray-900 dark:bg-white/[0.08] dark:text-white'
-                      : 'text-gray-600 hover:bg-black/[0.04] hover:text-gray-900 dark:text-gray-400 dark:hover:bg-white/[0.05] dark:hover:text-white'
-                  }`}
-                >
-                  <Icon className="h-4 w-4 flex-shrink-0" />
-                  {label}
-                </button>
-              );
-            })}
-          </nav>
-        </div>
+        )}
 
-        <div className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-8 pt-5 sm:px-8 sm:pb-8 sm:pt-7">
-          <button
-            type="button"
-            onClick={onClose}
-            className="absolute right-4 top-4 hidden h-9 w-9 items-center justify-center rounded-xl text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-white/[0.08] dark:hover:text-gray-200 sm:flex"
-            aria-label="Close settings"
+        {/* The list of sections: a side column on larger screens, a full page on phones. */}
+        {(!isPhone || showList) && (
+          <div
+            className={
+              isPhone
+                ? 'settings-phone-list min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-8 pt-2'
+                : 'w-[210px] flex-shrink-0 border-r border-gray-100 bg-black/[0.015] dark:border-white/[0.07] dark:bg-white/[0.015]'
+            }
           >
-            <X className="h-[18px] w-[18px]" />
-          </button>
-          {SECTIONS.map(({ id }) => (
-            <section key={id} hidden={section !== id} aria-label={SECTIONS.find((s) => s.id === id)?.label}>
+            {!isPhone && (
+              <div className="px-5 pb-4 pt-6">
+                <h2 id="settings-title" className="text-[19px] font-semibold tracking-tight text-gray-900 dark:text-white">
+                  Settings
+                </h2>
+              </div>
+            )}
+            {isPhone && (
+              <div className="mb-4 flex items-center gap-3 rounded-2xl bg-black/[0.03] p-3.5 dark:bg-white/[0.04]">
+                <span className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-full bg-gray-900 text-[15px] font-semibold text-white dark:bg-white dark:text-gray-900">
+                  {(user.name || user.email || '?').trim().charAt(0).toUpperCase()}
+                </span>
+                <span className="min-w-0">
+                  <span className="block truncate text-[15px] font-semibold text-gray-900 dark:text-white">{user.name}</span>
+                  <span className="block truncate text-[13px] text-gray-500 dark:text-gray-400">{user.email}</span>
+                </span>
+              </div>
+            )}
+            <nav aria-label="Settings sections" className={isPhone ? 'settings-phone-group' : 'flex flex-col gap-1 px-3 pb-3'}>
+              {SECTIONS.map(({ id, label, summary, icon: Icon }) => {
+                const active = !isPhone && section === id;
+                return isPhone ? (
+                  <button key={id} type="button" onClick={() => openSection(id)} className="settings-phone-row">
+                    <span className="settings-phone-icon" aria-hidden="true">
+                      <Icon className="h-[18px] w-[18px]" />
+                    </span>
+                    <span className="min-w-0 flex-1 text-left">
+                      <span className="block text-[15px] font-medium text-gray-900 dark:text-white">{label}</span>
+                      <span className="block truncate text-[12.5px] text-gray-500 dark:text-gray-400">{summary}</span>
+                    </span>
+                    <ChevronRight className="h-4 w-4 flex-shrink-0 text-gray-400" aria-hidden="true" />
+                  </button>
+                ) : (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setSection(id)}
+                    aria-current={active ? 'page' : undefined}
+                    className={`flex items-center gap-2.5 whitespace-nowrap rounded-lg px-3 py-2 text-[13.5px] transition-colors ${
+                      active
+                        ? 'bg-black/[0.06] font-medium text-gray-900 dark:bg-white/[0.08] dark:text-white'
+                        : 'text-gray-600 hover:bg-black/[0.04] hover:text-gray-900 dark:text-gray-400 dark:hover:bg-white/[0.05] dark:hover:text-white'
+                    }`}
+                  >
+                    <Icon className="h-4 w-4 flex-shrink-0" />
+                    {label}
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+        )}
+
+        {/* The open section. Hidden (not unmounted) behind the list on phones, so nothing typed is lost. */}
+        <div
+          key={isPhone ? `${section}-${phoneView}` : 'panel'}
+          hidden={showList}
+          className={`relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-10 pt-4 sm:px-8 sm:pb-8 sm:pt-7 ${isPhone ? 'settings-slide-in' : ''}`}
+        >
+          {!isPhone && <div className="absolute right-4 top-4">{closeButton}</div>}
+          {SECTIONS.map(({ id, label }) => (
+            <section key={id} hidden={section !== id} aria-label={label}>
               {panels[id]}
             </section>
           ))}
