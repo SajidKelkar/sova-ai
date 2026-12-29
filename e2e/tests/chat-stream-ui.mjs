@@ -238,6 +238,33 @@ const waitDone = (page) => page.waitForFunction(() => !document.querySelector("[
   await ctx.close();
 }
 
+// 10) Going back to a chat is instant (cached), and pointing at a chat preloads it
+{
+  const { ctx, page } = await signedInPage();
+  await send(page, "first chat question");
+  await waitDone(page);
+  await page.locator("aside").getByRole("button", { name: /new chat/i }).first().click();
+  await send(page, "second chat question");
+  await waitDone(page);
+  // From now on the server answers chat loads slowly.
+  await page.route(/\/api\/message\/[a-f\d]{24}$/, async (route) => { if (route.request().method() === "GET") await sleep(2500); route.continue().catch(() => {}); });
+  const t0 = Date.now();
+  await page.locator("aside >> text=first chat question").click();
+  const shown = await eventually(async () => /first chat question/.test(await page.locator(".user-message").first().innerText().catch(() => "")), 2000);
+  check("a chat opened before shows at once, even with a slow server", shown && Date.now() - t0 < 1500, `${Date.now() - t0}ms`);
+  await sleep(3000); // the quiet background refresh finishes
+  check("...and the background refresh does not change or duplicate it", await page.locator(".user-message").count() === 1 && await replies(page).count() === 1);
+
+  // A chat never opened in this tab: pointing at it starts loading it.
+  await page.unroute(/\/api\/message\/[a-f\d]{24}$/);
+  await page.reload({ waitUntil: "networkidle" });
+  let prefetched = false;
+  page.on("request", (r) => { if (r.method() === "GET" && /\/api\/message\/[a-f\d]{24}$/.test(r.url())) prefetched = true; });
+  await page.locator("aside >> text=second chat question").hover();
+  check("pointing at a chat starts loading it before the click", await eventually(() => prefetched, 3000));
+  await ctx.close();
+}
+
 check("no page errors", errors.length === 0, errors.join(" | "));
 console.log(results.every(Boolean) ? "ALL CHAT STREAM UI CHECKS PASSED" : "SOME CHAT STREAM UI CHECKS FAILED");
 await b.close();

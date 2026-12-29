@@ -36,6 +36,8 @@ const GREETING = /^(hi+|hello+|hey+|hiya|yo|hola|namaste|good (morning|afternoon
 const TIME_WORDS = /\b(today|tonight|yesterday|tomorrow|this (week|weekend|month|year)|last (night|week|month)|right now|currently|current|latest|recent(ly)?|newest|upcoming|so far|as of|breaking|live|news|headlines?|trending|now)\b/i;
 const YEAR = /\b20(2[4-9]|[3-9]\d)\b/;
 const LIVE_TOPICS = /\b(prices?|cost of|rates?|exchange rate|stocks?|shares?|sensex|nifty|bitcoin|btc|crypto|weather|forecast|temperature|scores?|match(es)?|fixtures?|standings|results?|elections?|polls?|who won|winners?|release date|launch(ed|es)?|released|ceo of|president of|prime minister|chief minister|minister of|box office|ipl|world cup|olympics|traffic|flights?|deadline|holiday)\b/i;
+// "What's today's date?", "what day is it today", "what time is it now", "aaj kya tarikh hai".
+const DATE_QUESTION = /^(what('?s| is)?|which|tell me)?\s*(the\s+)?(today'?s\s+)?(date|day|time|year|month)\s*(is it|today|is today|today is|now|right now|it is)?\s*(today|now)?\s*(\?|\.|!)*\s*(answer.*)?$|^what (day|date|time|year|month) is it\b|\b(aaj|aj) (kya|konsi) (tarikh|date|din)\b/i;
 // Work that never needs the web on its own: code, maths, writing, translation, explanations.
 const OFFLINE_TASK = /(```|\b(write|rewrite|draft|translate|summari[sz]e|paraphrase|proofread|fix (this|my)|debug|refactor|explain (this|the) code|solve|calculate|simplify|prove)\b)/i;
 
@@ -56,6 +58,9 @@ export const decideSearch = (message, { force = false, previousUser, previousAss
     if (text.length < 3 || GREETING.test(text)) return { search: false, query };
     // Long pasted text (an article to summarise, code to review) is about that text, not the web.
     if (text.length > 1500) return { search: false, query };
+
+    // The model is told the date and time in every message, so asking for them needs no search.
+    if (DATE_QUESTION.test(text)) return { search: false, query };
 
     const mentionsTime = TIME_WORDS.test(text) || YEAR.test(text);
     const liveTopic = LIVE_TOPICS.test(text);
@@ -108,11 +113,13 @@ export const cleanResults = (results) => {
         if (url.protocol !== "https:" || url.username || url.password) continue;
         url.hash = "";
         const href = url.toString();
-        if (seen.has(href)) continue;
+        // One result per website, so the sources show different sites (www.x.com and x.com count as one).
+        const site = url.hostname.replace(/^www\./, "");
+        if (seen.has(site)) continue;
         const title = plain(item?.title, MAX_TITLE_CHARS) || url.hostname;
         const snippet = plain(item?.content ?? item?.snippet, MAX_SNIPPET_CHARS);
-        if (!snippet) continue;
-        seen.add(href);
+        if (!snippet) continue; // An empty result does not use up its website's place.
+        seen.add(site);
         clean.push({ title, url: href, snippet });
         if (clean.length >= MAX_RESULTS) break;
     }
@@ -131,6 +138,10 @@ export const searchProvider = {
             body: JSON.stringify({
                 query,
                 topic,
+                // News must be recent: "today" means the last day, other news questions the last week.
+                ...(topic === "news" ? { time_range: /\b(today|tonight|breaking|right now|now)\b/i.test(query) ? "day" : "week" } : {}),
+                // Video and social pages have little readable text and are often old.
+                exclude_domains: LOW_TEXT_SITES,
                 search_depth: "basic",
                 max_results: MAX_RESULTS,
                 include_answer: false,
@@ -145,6 +156,8 @@ export const searchProvider = {
         return body?.results;
     }
 };
+
+const LOW_TEXT_SITES = ["youtube.com", "instagram.com", "facebook.com", "tiktok.com", "pinterest.com", "x.com", "twitter.com"];
 
 const today = () => new Date().toISOString().slice(0, 10);
 

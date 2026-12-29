@@ -21,6 +21,7 @@ redisClient.multi = () => {
     const chain = { incr(k) { ops.push(() => redisClient.incrBy(k, 1)); return chain; }, ttl() { ops.push(async () => -1); return chain; }, async exec() { const out = []; for (const op of ops) out.push(await op()); return out; } };
     return chain;
 };
+const realSearch = searchProvider.search;
 const fakeResults = (n = 3) => Array.from({ length: n }, (_, i) => ({ title: `Result ${i}`, url: `https://example${i}.com/page`, content: `Fact number ${i}.` }));
 
 // ---- deciding ----
@@ -172,4 +173,44 @@ test("no key: no search", async () => {
     } finally {
         process.env.TAVILY_API_KEY = key;
     }
+});
+
+test("asking for today's date or time does not search (the model is told the date)", () => {
+    for (const text of ["What is today's date?", "what's the date today", "What is today's date? Answer in one line.", "what day is it today", "what time is it now", "aaj kya tarikh hai"]) {
+        assert.equal(searches(text), false, text);
+    }
+    for (const text of ["date of the next election", "what time is the match today"]) {
+        assert.equal(searches(text), true, text);
+    }
+});
+
+test("one result per website (www and without count as one)", () => {
+    const clean = cleanResults([
+        { title: "A", url: "https://www.site.com/a", content: "one" },
+        { title: "B", url: "https://site.com/b", content: "two" },
+        { title: "Empty", url: "https://other.com/x", content: "" },
+        { title: "C", url: "https://other.com/y", content: "three" }
+    ]);
+    assert.deepEqual(clean.map((r) => r.url), ["https://www.site.com/a", "https://other.com/y"]);
+});
+
+test("Tavily: news asks for recent pages only and leaves out video and social sites", async () => {
+    const original = globalThis.fetch;
+    const bodies = [];
+    globalThis.fetch = async (_url, options) => {
+        bodies.push(JSON.parse(options.body));
+        return new Response(JSON.stringify({ results: [] }), { status: 200, headers: { "content-type": "application/json" } });
+    };
+    try {
+        await realSearch("top news today", { signal: undefined, topic: "news" });
+        await realSearch("news this week", { signal: undefined, topic: "news" });
+        await realSearch("bitcoin price", { signal: undefined, topic: "general" });
+    } finally {
+        globalThis.fetch = original;
+    }
+    assert.equal(bodies[0].time_range, "day");
+    assert.equal(bodies[1].time_range, "week");
+    assert.equal(bodies[2].time_range, undefined);
+    assert.ok(bodies[0].exclude_domains.includes("youtube.com") && bodies[0].exclude_domains.includes("instagram.com"));
+    assert.equal(bodies[0].search_depth, "basic");
 });

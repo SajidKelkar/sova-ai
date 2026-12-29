@@ -21,6 +21,8 @@ interface SidebarProps {
   chats: NormalizedChat[];
   activeChatId: string | null;
   onSelectChat: (chatId: string) => void;
+  /** Starts loading a chat the pointer rests on, so it opens instantly. */
+  onPrefetchChat?: (chatId: string) => void;
   onNewChat: () => void;
   onDeleteChat: (chatId: string) => void;
   onLogout: () => void;
@@ -71,6 +73,7 @@ export function Sidebar({
   chats,
   activeChatId,
   onSelectChat,
+  onPrefetchChat,
   onNewChat,
   onDeleteChat,
   onLogout,
@@ -251,6 +254,10 @@ export function Sidebar({
                         <button
                           type="button"
                           onClick={() => onSelectChat(chat.id)}
+                          onPointerEnter={(event) => {
+                            if (event.pointerType === 'mouse') onPrefetchChat?.(chat.id);
+                          }}
+                          onFocus={() => onPrefetchChat?.(chat.id)}
                           className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2 text-left"
                           aria-current={activeChatId === chat.id ? 'page' : undefined}
                         >

@@ -86,12 +86,22 @@ const prepareSend = async (req) => {
 
     let chat;
     let isNewChat = false;
+    let latestMessages = [];
 
     if (chatId) {
         if (!mongoose.Types.ObjectId.isValid(chatId)) {
             return { fail: { status: 400, message: "chat id not valid" } };
         }
-        chat = await Chat.findOne({ _id: chatId, userId: req.user._id });
+        // The chat and its newest messages are read at the same time (one wait instead of three).
+        // Messages are filtered by the user too, so nothing leaks even before ownership is confirmed.
+        [chat, latestMessages] = await Promise.all([
+            Chat.findOne({ _id: chatId, userId: req.user._id }),
+            Message.find({ chatId, userId: req.user._id })
+                .sort({ createdAt: -1, _id: -1 })
+                .limit(MAX_HISTORY_MESSAGES)
+                .select("role content sources")
+                .lean()
+        ]);
         if (!chat) {
             return { fail: { status: 404, message: "chat not found" } };
         }
@@ -114,19 +124,16 @@ const prepareSend = async (req) => {
 
     let oldMessages = [];
     if (!isNewChat) {
-        const totalMessages = await Message.countDocuments({ chatId: chat._id, userId: req.user._id });
+        // The chat counts its own messages, so no separate count query is needed (very old chats
+        // without the counter are counted once).
+        const totalMessages = chat.messageCount > 0
+            ? chat.messageCount
+            : await Message.countDocuments({ chatId: chat._id, userId: req.user._id });
         // Only messages that are not in the summary yet, and at most the latest MAX_HISTORY_MESSAGES.
         const wanted = Math.min(MAX_HISTORY_MESSAGES, totalMessages - (chat.summarizedTillMessageNumber || 0));
         if (wanted > 0) {
-            // Newest first with a limit (uses the chatId+createdAt index), then back into order.
-            // Cheaper than skipping over every older message.
-            oldMessages = (
-                await Message.find({ chatId: chat._id, userId: req.user._id })
-                    .sort({ createdAt: -1, _id: -1 })
-                    .limit(wanted)
-                    .select("role content sources")
-                    .lean()
-            ).reverse();
+            // Loaded newest first above; back into reading order.
+            oldMessages = latestMessages.slice(0, wanted).reverse();
         }
     }
 
@@ -339,15 +346,29 @@ const sendStreamedReply = async (req, res, prepared) => {
     let chatLockToken = null;
     const chatLockKey = `chat-lock:${prepared.chat._id}`;
 
-    try {
-        if (createdChat) {
-            await prepared.chat.save();
-            prepared.isNewChat = false; // saveExchange must not insert it a second time
-            // Other tabs can now see the chat; nobody may send to it until this reply is saved.
-            chatLockToken = await acquireLock(chatLockKey, SEND_LOCK_SECONDS);
-        }
+    // The new chat is saved (and locked, so another tab cannot send to it meanwhile) at the same time
+    // as the search and the AI work, instead of making the user wait for it first. Its id is known
+    // already, so the browser can show it at once.
+    let chatReady = Promise.resolve();
+    if (createdChat) {
+        prepared.isNewChat = false; // saveExchange must not insert it a second time
+        chatReady = Promise.all([
+            prepared.chat.save(),
+            acquireLock(chatLockKey, SEND_LOCK_SECONDS).then((token) => {
+                chatLockToken = token;
+            })
+        ]);
+        chatReady.catch(() => {}); // Awaited below; this only avoids an "unhandled" warning meanwhile.
+    }
 
-        send("meta", { chatId: prepared.chat._id, isNewChat: createdChat, topic: prepared.chat.topic });
+    try {
+        send("meta", {
+            chatId: prepared.chat._id,
+            isNewChat: createdChat,
+            topic: prepared.chat.topic,
+            // Time the server spent before this point, to measure the overhead before the AI starts.
+            serverMs: req.receivedAt ? Date.now() - req.receivedAt : undefined
+        });
 
         // Web search, only for messages that need current facts (or when the user asked for it).
         const previous = prepared.oldMessages;
@@ -386,6 +407,7 @@ const sendStreamedReply = async (req, res, prepared) => {
         }
 
         try {
+            await chatReady;
             saved = await saveExchange(req, prepared, result, sources);
         } catch (error) {
             console.error("Saving the streamed reply failed:", error);
@@ -401,6 +423,8 @@ const sendStreamedReply = async (req, res, prepared) => {
         console.error("Streamed reply failed:", error);
         send("error", { status: 500, message: "Something went wrong on the server. Please try again." });
     } finally {
+        // The save must have finished (or failed) before it can be undone.
+        await chatReady.catch(() => {});
         if (createdChat && !saved) {
             // Only while it is still empty: never remove a chat that has messages.
             await Chat.deleteOne({ _id: prepared.chat._id, userId: req.user._id, messageCount: 0 }).catch((error) =>
@@ -412,9 +436,9 @@ const sendStreamedReply = async (req, res, prepared) => {
     }
 };
 
-const handleSendMessage = async (req,res) =>{
+const handleSendMessage = async (req,res, preparing) =>{
     try{
-        const prepared = await prepareSend(req);
+        const prepared = await preparing;
         if (prepared.fail) {
             return res.status(prepared.fail.status).json({ message: prepared.fail.message });
         }
@@ -451,6 +475,11 @@ export const sendMessage = async (req,res) =>{
 
     let lockToken = null;
 
+    // Loading the chat (read-only) starts at the same time as taking the lock: one wait instead of two.
+    // Its result is only used once the lock is held.
+    const preparing = prepareSend(req);
+    preparing.catch(() => {}); // Awaited in handleSendMessage; avoids an "unhandled" warning if the lock is refused.
+
     if (lockKey) {
         lockToken = await acquireLock(lockKey, SEND_LOCK_SECONDS);
 
@@ -462,7 +491,7 @@ export const sendMessage = async (req,res) =>{
     }
 
     try {
-        await handleSendMessage(req,res);
+        await handleSendMessage(req,res, preparing);
     } finally {
         if (lockKey) {
             await releaseLock(lockKey, lockToken);

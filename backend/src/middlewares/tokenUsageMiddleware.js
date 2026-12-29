@@ -14,7 +14,8 @@ const tokenUsageMiddleware = async (req, res, next) => {
 
         const key = `token-usage:${req.userId}`;
         const remainingTime = Math.max(1, Math.ceil((resetAt.getTime() - Date.now()) / 1000));
-        const cachedUsage = await redisClient.get(key);
+        // The counter and its expiry in one round trip.
+        const [cachedUsage, cachedTtl] = await redisClient.multi().get(key).ttl(key).exec();
         const parsedCachedUsage = cachedUsage === null ? null : Number(cachedUsage);
         const hasValidCachedUsage =
             Number.isSafeInteger(parsedCachedUsage) && parsedCachedUsage >= 0;
@@ -27,7 +28,7 @@ const tokenUsageMiddleware = async (req, res, next) => {
                 EX: remainingTime
             });
             tokenUsed = user.usage.tokenUsed;
-        } else if (await redisClient.ttl(key) < 0) {
+        } else if (Number(cachedTtl) < 0) {
             await redisClient.expire(key, remainingTime);
         }
 

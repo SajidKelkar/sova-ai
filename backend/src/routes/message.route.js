@@ -8,6 +8,11 @@ import loadUserMiddleware from "../middlewares/loadUserMiddleware.js";
 
 const messageRouter = express.Router();
 
+// When the request arrived, to measure how long the checks below take before the AI starts.
+messageRouter.use((req, _res, next) => {
+    req.receivedAt = Date.now();
+    next();
+});
 messageRouter.use(userAuthMiddleware);
 messageRouter.use(authenticatedRateLimiter);
 

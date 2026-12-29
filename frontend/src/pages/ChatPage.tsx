@@ -110,6 +110,10 @@ export function ChatPage() {
   // again shows it live. Only the screen that shows a reply is "busy" (Stop button).
   const liveReplies = useRef(new Map<string, LiveReply>());
   const [streamingViews, setStreamingViews] = useState<readonly number[]>([]);
+  // Messages of chats opened (or prefetched) in this visit, so going back to one is instant.
+  // Kept in memory only, and cleared on sign-out.
+  const messageCache = useRef(new Map<string, NormalizedMessage[]>());
+  const messageRequests = useRef(new Map<string, Promise<NormalizedMessage[]>>());
   const syncLiveReplies = useCallback(() => {
     setStreamingViews(Array.from(liveReplies.current.values(), (live) => live.ownerView));
   }, []);
@@ -203,27 +207,68 @@ export function ChatPage() {
     [handleAuthError],
   );
 
+  // Shows a chat's messages, with its live reply (if Sova is still writing one) at the end, where it
+  // keeps streaming.
+  const showChatMessages = useCallback(
+    (chatId: string, msgs: NormalizedMessage[]) => {
+      const live = findLiveReply(liveReplies.current, chatId);
+      if (live) {
+        live.ownerView = activeViewRevision.current;
+        setMessages([...msgs, live.userMsg, live.reply]);
+        syncLiveReplies();
+      } else {
+        setMessages(msgs);
+      }
+    },
+    [syncLiveReplies],
+  );
+
+  // One request per chat at a time, shared by "pointing at it" (prefetch) and opening it.
+  const fetchChatMessages = useCallback((chatId: string) => {
+    const running = messageRequests.current.get(chatId);
+    if (running) return running;
+    const request = getMessages(chatId)
+      .then((msgs) => {
+        messageCache.current.set(chatId, msgs);
+        return msgs;
+      })
+      .finally(() => messageRequests.current.delete(chatId));
+    messageRequests.current.set(chatId, request);
+    return request;
+  }, []);
+
+  // On desktop, a chat starts loading when the pointer rests on it, so it opens instantly on click.
+  const prefetchChat = useCallback(
+    (chatId: string) => {
+      if (!isAuthenticated || messageCache.current.has(chatId) || chatId === activeChatRef.current) return;
+      fetchChatMessages(chatId).catch(() => {
+        // Only a head start: opening the chat will try again and report problems.
+      });
+    },
+    [isAuthenticated, fetchChatMessages],
+  );
+
   const loadMessages = useCallback(
     async (chatId: string) => {
       const requestRevision = ++messageLoadRevision.current;
-      setLoadingMessages(true);
       setError(null);
+      // A chat opened before (or prefetched) shows at once and refreshes quietly in the background.
+      const cached = messageCache.current.get(chatId);
+      if (cached) showChatMessages(chatId, cached);
+      setLoadingMessages(!cached);
       try {
-        const msgs = await getMessages(chatId);
+        const msgs = await fetchChatMessages(chatId);
         if (
           requestRevision === messageLoadRevision.current &&
           activeChatRef.current === chatId
         ) {
-          // Sova is still writing a reply in this chat: show it after the saved messages and let
-          // it keep streaming here.
-          const live = findLiveReply(liveReplies.current, chatId);
-          if (live) {
-            live.ownerView = activeViewRevision.current;
-            setMessages([...msgs, live.userMsg, live.reply]);
-            syncLiveReplies();
-          } else {
-            setMessages(msgs);
-          }
+          // Unchanged since the cached copy: nothing to redraw.
+          const same =
+            cached &&
+            cached.length === msgs.length &&
+            // Compared by role and text: messages sent in this tab keep their temporary ids on screen.
+            cached.every((message, index) => message.role === msgs[index].role && message.content === msgs[index].content);
+          if (!same) showChatMessages(chatId, msgs);
         }
       } catch (err) {
         if (
@@ -238,6 +283,7 @@ export function ChatPage() {
         }
         if (err instanceof ApiError && (err.status === 404 || err.status === 400)) {
           // The chat in the address bar does not exist (deleted, or someone else's): start fresh.
+          messageCache.current.delete(chatId);
           activeViewRevision.current += 1;
           setViewRevision(activeViewRevision.current);
           activeChatRef.current = null;
@@ -246,15 +292,19 @@ export function ChatPage() {
           showChatInUrl(null, { replace: true });
           return;
         }
-        setError('Unable to load messages. Please try again.');
-        setMessages([]);
+        // With a cached copy on screen, a failed refresh (for example a short network drop) is not
+        // worth an error: the chat stays readable.
+        if (!cached) {
+          setError('Unable to load messages. Please try again.');
+          setMessages([]);
+        }
       } finally {
         if (requestRevision === messageLoadRevision.current) {
           setLoadingMessages(false);
         }
       }
     },
-    [handleAuthError, syncLiveReplies],
+    [handleAuthError, showChatMessages, fetchChatMessages],
   );
 
   // On phones the sidebar is a drawer. Opening a login or signup dialog (or finishing it) must
@@ -398,6 +448,7 @@ export function ChatPage() {
       // drafts are removed so the next person on this tab never sees them.
       liveReplies.current.forEach((live) => live.controller.abort());
       clearDrafts();
+      messageCache.current.clear();
       showChatInUrl(null, { replace: true });
       openedChatFromUrl.current = false;
       activeViewRevision.current += 1;
@@ -469,6 +520,13 @@ export function ChatPage() {
     setComposerSeed(undefined);
   }, [isAuthenticated]);
 
+  // The open chat's messages are remembered as they change (after each finished reply), so coming
+  // back to it later shows the latest state at once.
+  useEffect(() => {
+    if (!activeChatId || messages.length === 0 || messages.some((message) => message.streaming)) return;
+    messageCache.current.set(activeChatId, messages);
+  }, [activeChatId, messages]);
+
   // After a refresh (or when opening a link) the chat in the address bar opens again.
   useEffect(() => {
     if (status !== 'authenticated' || openedChatFromUrl.current) return;
@@ -499,6 +557,7 @@ export function ChatPage() {
     try {
       await apiDeleteChat(deleteChatId);
       writeDraft(deleteChatId, '');
+      messageCache.current.delete(deleteChatId);
       setChats((prev) => prev.filter((c) => c.id !== deleteChatId));
       if (activeChatId === deleteChatId) {
         showChatInUrl(null, { replace: true });
@@ -526,6 +585,7 @@ export function ChatPage() {
     setDeletingAllChats(true);
     try {
       await apiDeleteAllChats();
+      messageCache.current.clear();
       showChatInUrl(null, { replace: true });
       chatsLoadRevision.current += 1;
       activeViewRevision.current += 1;
@@ -875,6 +935,7 @@ export function ChatPage() {
           chats={chats}
           activeChatId={activeChatId}
           onSelectChat={handleSelectChat}
+          onPrefetchChat={prefetchChat}
           onNewChat={handleNewChat}
           onDeleteChat={handleDeleteChatClick}
           onLogout={handleLogout}

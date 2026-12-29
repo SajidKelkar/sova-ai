@@ -60,6 +60,7 @@ redisClient.multi = () => {
     const ops = [];
     const chain = {
         incr(k) { ops.push(() => redisClient.incr(k)); return chain; },
+        get(k) { ops.push(() => redisClient.get(k)); return chain; },
         ttl(k) { ops.push(() => redisClient.ttl(k)); return chain; },
         async exec() { const out = []; for (const op of ops) out.push(await op()); return out; },
     };
