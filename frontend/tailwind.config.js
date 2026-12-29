@@ -7,6 +7,11 @@ const neutral = colors.neutral;
 /** @type {import('tailwindcss').Config} */
 export default {
   content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
+  // hover: styles only apply on devices that can really hover (a mouse). On touch screens they
+  // would stick after a tap (a card staying lifted, a menu item staying highlighted).
+  future: {
+    hoverOnlyWhenSupported: true,
+  },
   darkMode: 'class',
   theme: {
     extend: {
@@ -20,6 +25,19 @@ export default {
         zinc: neutral,
         primary: neutral,
         accent: neutral,
+        // Every other color family is grey too, so a stray red-50 or blue-500 can never add a hue.
+        red: neutral,
+        rose: neutral,
+        pink: neutral,
+        orange: neutral,
+        amber: neutral,
+        yellow: neutral,
+        green: neutral,
+        emerald: neutral,
+        blue: neutral,
+        indigo: neutral,
+        violet: neutral,
+        purple: neutral,
         // Theme-aware ink: near-black in the light theme, near-white in the dark theme.
         // The values come from CSS variables (see index.css).
         brand: {
