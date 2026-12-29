@@ -5,7 +5,7 @@ const positiveInteger = (name, fallback) => {
     return Number.isSafeInteger(value) && value > 0 ? value : fallback;
 };
 
-const REQUEST_TIMEOUT_MS = positiveInteger("OPENROUTER_TIMEOUT_MS", 50_000);
+export const REQUEST_TIMEOUT_MS = positiveInteger("OPENROUTER_TIMEOUT_MS", 50_000);
 // Optional cap on the length of a reply. Unset by default because reasoning models count
 // their hidden reasoning against this limit and can end up returning an empty answer.
 const MAX_OUTPUT_TOKENS = positiveInteger("MAX_OUTPUT_TOKENS", 0);
@@ -66,7 +66,7 @@ const estimateTokens = (text) => Math.ceil(text.length / 4);
 
 // Reads the token usage the provider reported. Some providers omit it; then it is estimated so the
 // reply is not counted as free against the user's token limit.
-const normalizeUsage = (usage, messages, aiReply) => {
+export const normalizeUsage = (usage, messages, aiReply) => {
     let promptTokens = usage?.promptTokens ?? usage?.prompt_tokens ?? 0;
     let completionTokens = usage?.completionTokens ?? usage?.completion_tokens ?? 0;
     let totalTokens = usage?.totalTokens ?? usage?.total_tokens ?? promptTokens + completionTokens;
@@ -142,7 +142,7 @@ export const generateAiResponse = async ({ model, messages }) => {
 //  - the first words must arrive within REQUEST_TIMEOUT_MS (models can take a while to start),
 //  - after that, the stream may go quiet for at most STREAM_IDLE_TIMEOUT_MS,
 //  - and the whole reply may take at most STREAM_MAX_MS.
-const STREAM_IDLE_TIMEOUT_MS = positiveInteger("OPENROUTER_STREAM_IDLE_MS", 30_000);
+export const STREAM_IDLE_TIMEOUT_MS = positiveInteger("OPENROUTER_STREAM_IDLE_MS", 30_000);
 export const STREAM_MAX_MS = positiveInteger("OPENROUTER_STREAM_MAX_MS", 180_000);
 
 // Named like the SDK's own timeout error, so describeAiError reports it as "took too long".
@@ -153,7 +153,7 @@ export class AiStreamTimeoutError extends Error {
     }
 }
 
-const streamOnce = async ({ model, messages, signal, onDelta }) => {
+const streamOnce = async ({ model, messages, signal, onDelta, firstDataTimeoutMs = REQUEST_TIMEOUT_MS }) => {
     // One controller for this attempt. It is aborted by the caller's signal (the user pressed Stop
     // or closed the page) or by one of the timers below.
     const controller = new AbortController();
@@ -162,7 +162,7 @@ const streamOnce = async ({ model, messages, signal, onDelta }) => {
         timedOut = true;
         controller.abort();
     };
-    let idleTimer = setTimeout(timeOut, REQUEST_TIMEOUT_MS);
+    let idleTimer = setTimeout(timeOut, firstDataTimeoutMs);
     const hardTimer = setTimeout(timeOut, STREAM_MAX_MS);
     const forwardAbort = () => controller.abort();
     signal?.addEventListener("abort", forwardAbort, { once: true });
@@ -216,14 +216,15 @@ const streamOnce = async ({ model, messages, signal, onDelta }) => {
             }
             if (typeof chunk?.model === "string" && chunk.model) responseModel = chunk.model;
             if (chunk?.usage) usage = chunk.usage;
+            // Any data counts as activity: reasoning models send their thinking before the words.
+            clearTimeout(idleTimer);
+            idleTimer = setTimeout(timeOut, STREAM_IDLE_TIMEOUT_MS);
 
             const choice = chunk?.choices?.[0];
             const piece = choice?.delta?.content;
             if (typeof piece === "string" && piece.length > 0) {
                 text += piece;
                 onDelta?.(piece);
-                clearTimeout(idleTimer);
-                idleTimer = setTimeout(timeOut, STREAM_IDLE_TIMEOUT_MS);
             }
             if (choice?.finishReason === "error") {
                 throw Object.assign(new Error("The AI provider ended the reply with an error"), {
@@ -265,7 +266,7 @@ const streamOnce = async ({ model, messages, signal, onDelta }) => {
  * A failed attempt is retried only if nothing was sent to the user yet, so a retry can never
  * repeat or mix up text the user already sees.
  */
-export const streamAiResponse = async ({ model, messages, signal, onDelta }) => {
+export const streamAiResponse = async ({ model, messages, signal, onDelta, firstDataTimeoutMs }) => {
     const startedAt = Date.now();
     let sentAnything = false;
     const forward = (piece) => {
@@ -275,7 +276,7 @@ export const streamAiResponse = async ({ model, messages, signal, onDelta }) => 
 
     for (let attempt = 1; ; attempt += 1) {
         try {
-            return await streamOnce({ model, messages, signal, onDelta: forward });
+            return await streamOnce({ model, messages, signal, onDelta: forward, firstDataTimeoutMs });
         } catch (error) {
             const canRetry =
                 !sentAnything &&

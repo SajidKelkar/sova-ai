@@ -1,0 +1,122 @@
+// The fallback chain: OpenRouter first, then every other provider that has a key configured
+// (Gemini, Groq, Cloudflare Workers AI). If a provider fails before the user has seen any text
+// (busy, out of free quota, down, misconfigured), the next one answers. Once text has been sent,
+// a failure is final: switching models halfway would mix two different answers.
+//
+// Providers without a key are simply skipped, so the chain works with only OpenRouter configured.
+import { streamAiResponse } from "./openRouterService.js";
+import { streamOpenAiCompatible } from "./openAiCompatible.js";
+
+const env = (name) => process.env[name]?.trim() || "";
+
+// How long a provider may take to start when another one can take over. Kept short so a stuck
+// provider does not leave the user waiting; the last provider in the chain gets the full time.
+const positiveInteger = (name, fallback) => {
+    const value = Number(process.env[name]);
+    return Number.isSafeInteger(value) && value > 0 ? value : fallback;
+};
+const FALLBACK_FIRST_DATA_MS = positiveInteger("AI_FALLBACK_FIRST_DATA_MS", 20_000);
+const LAST_FIRST_DATA_MS = positiveInteger("OPENROUTER_TIMEOUT_MS", 50_000);
+// A provider that said "too many requests" or "out of credit" is skipped for a while, so every
+// message does not first wait for a provider that is known to be exhausted.
+const COOLDOWN_MS = positiveInteger("AI_PROVIDER_COOLDOWN_MS", 60_000);
+const MAX_COOLDOWN_MS = 10 * 60_000;
+const cooldownUntil = new Map();
+
+/** The other providers, in order, built from the environment each time (keys can be added on Render without a code change). */
+export const configuredFallbackProviders = () => {
+    const providers = [];
+    if (env("GEMINI_API_KEY")) {
+        providers.push({
+            name: "gemini",
+            url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            apiKey: env("GEMINI_API_KEY"),
+            model: env("GEMINI_MODEL") || "gemini-2.5-flash-lite",
+            streamUsage: false
+        });
+    }
+    if (env("GROQ_API_KEY")) {
+        providers.push({
+            name: "groq",
+            url: "https://api.groq.com/openai/v1/chat/completions",
+            apiKey: env("GROQ_API_KEY"),
+            model: env("GROQ_MODEL") || "openai/gpt-oss-120b",
+            streamUsage: true
+        });
+    }
+    if (env("CLOUDFLARE_ACCOUNT_ID") && env("CLOUDFLARE_API_TOKEN")) {
+        // The account id becomes part of the URL, so only a plain id is accepted.
+        const accountId = env("CLOUDFLARE_ACCOUNT_ID");
+        if (/^[a-f0-9]{32}$/i.test(accountId)) {
+            providers.push({
+                name: "cloudflare",
+                url: `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`,
+                apiKey: env("CLOUDFLARE_API_TOKEN"),
+                model: env("CLOUDFLARE_MODEL") || "@cf/meta/llama-3.1-8b-instruct",
+                streamUsage: false
+            });
+        }
+    }
+    return providers;
+};
+
+const isCoolingDown = (name) => (cooldownUntil.get(name) || 0) > Date.now();
+
+const noteFailure = (name, error) => {
+    const status = error?.statusCode;
+    if (status === 429 || status === 402) {
+        const retryAfterMs = Number(error?.retryAfter) > 0 ? error.retryAfter * 1000 : COOLDOWN_MS;
+        cooldownUntil.set(name, Date.now() + Math.min(retryAfterMs, MAX_COOLDOWN_MS));
+    }
+};
+
+/** For tests: forget which providers are cooling down. */
+export const resetProviderCooldowns = () => cooldownUntil.clear();
+
+/**
+ * Streams a reply through the chain. Same contract as streamAiResponse:
+ * resolves with { aiReply, model, usage, stopped, provider }.
+ * `model` is the OpenRouter model of the chat; OPENROUTER_MODEL (if set) replaces it, which lets
+ * you pick one good free model instead of the random "openrouter/free" router.
+ */
+export const streamWithFallback = async ({ model, messages, signal, onDelta }) => {
+    const steps = [
+        {
+            name: "openrouter",
+            run: (firstDataTimeoutMs, forward) =>
+                streamAiResponse({ model: env("OPENROUTER_MODEL") || model, messages, signal, onDelta: forward, firstDataTimeoutMs })
+        },
+        ...configuredFallbackProviders().map((provider) => ({
+            name: provider.name,
+            run: (firstDataTimeoutMs, forward) =>
+                streamOpenAiCompatible({ ...provider, messages, signal, onDelta: forward, firstDataTimeoutMs })
+        }))
+    ];
+
+    // Providers that are cooling down go to the back, but are still tried if nothing else works.
+    const ordered = [...steps.filter((s) => !isCoolingDown(s.name)), ...steps.filter((s) => isCoolingDown(s.name))];
+
+    let sentAnything = false;
+    const forward = (piece) => {
+        sentAnything = true;
+        onDelta?.(piece);
+    };
+
+    let lastError;
+    for (let index = 0; index < ordered.length; index += 1) {
+        const step = ordered[index];
+        const isLast = index === ordered.length - 1;
+        try {
+            const result = await step.run(isLast ? LAST_FIRST_DATA_MS : FALLBACK_FIRST_DATA_MS, forward);
+            return { ...result, provider: step.name };
+        } catch (error) {
+            lastError = error;
+            noteFailure(step.name, error);
+            if (sentAnything || signal?.aborted) throw error;
+            if (!isLast) {
+                console.warn(`AI provider ${step.name} failed (${error?.statusCode || error?.name || "error"}); trying the next one.`);
+            }
+        }
+    }
+    throw lastError;
+};

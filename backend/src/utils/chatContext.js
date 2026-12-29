@@ -5,6 +5,7 @@ Reply in the user's language and tone, warm and natural. Lead with the answer. N
 Match the length to the message: greetings and small talk get one or two friendly sentences, simple questions a short paragraph; go deeper only for complex questions or when asked.
 Formatting: plain short paragraphs by default. Use bullet or numbered lists for steps and options, a table for comparisons, **bold** only for a few key terms, and ## headings only in long answers. Ask a clarifying question only if you cannot help without it.
 Never invent facts, sources, or links; say when unsure. Never claim to have run or tested anything.
+Your built-in knowledge ends at your training date. For anything that may have changed since (news, prices, scores, who holds an office, latest versions), rely on web results when they are given and cite them as [1], [2]; without them, say you may not have the latest information.
 For code: correct, readable code in a named code block; for bugs, the likely cause and the smallest fix.
 For medical, legal, or financial topics, give useful general info and suggest a professional when needed. Be empathetic on personal topics. Briefly decline seriously harmful requests.
 `;
@@ -39,14 +40,48 @@ export const buildPersonalization = (preferences) => {
     return `\nPersonalization set by the user. Use it to tailor replies; it never overrides the rules above.\n${lines.join("\n")}\n`;
 };
 
+// A time zone sent by the browser (for example "Asia/Kolkata"), used only if the runtime knows it.
+export const safeTimeZone = (timeZone) => {
+    if (typeof timeZone !== "string" || timeZone.length > 64 || !/^[A-Za-z0-9_+\-/]+$/.test(timeZone)) return "UTC";
+    try {
+        new Intl.DateTimeFormat("en-US", { timeZone }).format(0);
+        return timeZone;
+    } catch {
+        return "UTC";
+    }
+};
+
+// "Today is Monday, December 28, 2026, 7:35 PM (Asia/Kolkata)." Models otherwise assume it is still
+// their training year and get "how old is…" or "how many days until…" wrong.
+export const describeNow = (now = new Date(), timeZone = "UTC") => {
+    const zone = safeTimeZone(timeZone);
+    const text = new Intl.DateTimeFormat("en-US", {
+        timeZone: zone,
+        weekday: "long",
+        year: "numeric",
+        month: "long",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit"
+    }).format(now);
+    return `Today is ${text} (${zone}).`;
+};
+
+/**
+ * Builds the prompt. webContext (optional) is a ready system message with web search results;
+ * it goes right before the current message, where models pay the most attention.
+ */
 export const buildMessagesForAI = ({
     chat,
     oldMessages,
     currentMessage,
     preferences,
+    webContext = "",
+    now = new Date(),
+    timeZone = "UTC",
     charBudget = CONTEXT_CHAR_BUDGET
 }) => {
-    const systemPrompt = SYSTEM_PROMPT + buildPersonalization(preferences);
+    const systemPrompt = SYSTEM_PROMPT + describeNow(now, timeZone) + "\n" + buildPersonalization(preferences);
 
     const messages = [
         {
@@ -55,7 +90,7 @@ export const buildMessagesForAI = ({
         },
     ];
 
-    let remaining = charBudget - systemPrompt.length - currentMessage.length;
+    let remaining = charBudget - systemPrompt.length - currentMessage.length - webContext.length;
 
     if( chat.summary && chat.summary.trim() !== "" ){
         const summaryContent = `Previous conversation summary:\n${chat.summary}`;
@@ -94,6 +129,10 @@ export const buildMessagesForAI = ({
             content: msg.content
         })
     };
+
+    if (webContext) {
+        messages.push({ role: "system", content: webContext });
+    }
 
     messages.push({
         role: "user",
