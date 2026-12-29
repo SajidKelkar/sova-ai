@@ -264,10 +264,8 @@ function parseEventBlock(block: string): StreamEvent | null {
   }
 }
 
-export function isNetworkError(err: unknown): boolean {
-  return err instanceof ApiError && err.status === 0;
-}
-
+// Only 401 means "you are not signed in (any more)". A 403 is a refusal of one action (for example
+// choosing a different Google account when confirming it is you) and must not sign the user out.
 export function isAuthError(err: unknown): boolean {
-  return err instanceof ApiError && (err.status === 401 || err.status === 403);
+  return err instanceof ApiError && err.status === 401;
 }

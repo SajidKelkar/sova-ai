@@ -27,9 +27,12 @@ export const releaseLock = async (key, token) => {
     }
 
     try {
-        if ((await redisClient.get(key)) === token) {
-            await redisClient.del(key);
-        }
+        // Check and delete in one step inside Redis: a separate GET then DEL could delete a lock that
+        // expired and was taken by another request in between.
+        await redisClient.eval(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+            { keys: [key], arguments: [token] }
+        );
     } catch (error) {
         console.error("Lock release failed:", error);
     }

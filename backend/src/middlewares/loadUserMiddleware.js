@@ -8,8 +8,10 @@ const loadUserMiddleware = async (req, res, next) => {
         const existingUser = prefetched ? prefetched.value : await User.findById(req.userId).select("-password");
 
         if (!existingUser) {
-            return res.status(404).json({
-                message: "User doesn't exist"
+            // The account was deleted (for example on another device) while this session was still
+            // valid. 401 makes the app sign out cleanly instead of failing on every action.
+            return res.status(401).json({
+                message: "This account no longer exists. Please sign in again."
             });
         }
 

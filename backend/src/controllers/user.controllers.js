@@ -97,6 +97,17 @@ export const login = async (req,res) =>{
 
         const {email,password} = validation.data;
 
+        // Per account as well as per IP: someone guessing a password from many addresses still
+        // gets only LOGIN_ATTEMPTS tries per account every 15 minutes.
+        const loginAttemptsKey = `rate-limit:login:${email.toLowerCase()}`;
+        const attempts = await hitRateLimit(loginAttemptsKey, LOGIN_WINDOW_SECONDS);
+        if (attempts.count > LOGIN_ATTEMPTS) {
+            res.set("Retry-After", String(attempts.retryAfter));
+            return res.status(429).json({
+                message: `Too many sign-in attempts. Try again in ${Math.max(1, Math.ceil(attempts.retryAfter / 60))} minutes.`
+            });
+        }
+
         const userExists = await User.findOne({email});
 
         if(!userExists){
@@ -125,6 +136,8 @@ export const login = async (req,res) =>{
         const token = createToken(email,userExists._id);
 
         res.cookie("token",token,cookieOption);
+        // A successful sign-in clears the failed attempts.
+        redisClient.del(loginAttemptsKey).catch(() => {});
 
         res.status(200).json({
             message: "user logged in successfully",
@@ -280,6 +293,8 @@ export const logoutOtherDevices = async (req,res) =>{
 // Wrong current passwords allowed per user before a pause, so a stolen session cannot be used
 // to guess the password.
 const PASSWORD_ATTEMPTS = 5;
+const LOGIN_ATTEMPTS = 10;
+const LOGIN_WINDOW_SECONDS = 15 * 60;
 const PASSWORD_WINDOW_SECONDS = 15 * 60;
 
 export const changePassword = async (req,res) =>{

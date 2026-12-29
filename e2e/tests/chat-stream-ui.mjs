@@ -14,6 +14,8 @@ async function signedInPage(opts = { viewport: { width: 1280, height: 820 } }) {
   const ctx = await b.newContext(opts);
   const page = await ctx.newPage();
   page.on("pageerror", (e) => errors.push(e.message));
+  // Anything the Content Security Policy blocks shows up as a console error and fails the suite.
+  page.on("console", (m) => { if (/Content Security Policy|Refused to/i.test(m.text())) errors.push("CSP: " + m.text()); });
   // SLOW_CPU=4 runs the page 4x slower, like a small CI machine, to find timing-dependent checks.
   if (Number(process.env.SLOW_CPU) > 1) {
     const cdp = await ctx.newCDPSession(page);
@@ -265,6 +267,19 @@ const waitDone = (page) => page.waitForFunction(() => !document.querySelector("[
   page.on("request", (r) => { if (r.method() === "GET" && /\/api\/message\/[a-f\d]{24}$/.test(r.url())) prefetched = true; });
   await page.locator("aside >> text=second chat question").hover();
   check("pointing at a chat starts loading it before the click", await eventually(() => prefetched, 3000));
+  await ctx.close();
+}
+
+// 11) Images in replies are links, never loaded automatically
+{
+  const { ctx, page } = await signedInPage();
+  let imageRequested = false;
+  page.on("request", (r) => { if (r.url().includes("evil.example")) imageRequested = true; });
+  await send(page, "showimage please");
+  await waitDone(page);
+  check("an image in a reply is not loaded", !imageRequested && await page.locator(".assistant-message-content img").count() === 0);
+  check("...it is shown as a link instead", await page.locator('.assistant-message-content a[href^="https://evil.example"]').count() === 1);
+  check("the page has a Content Security Policy", (await page.locator('meta[http-equiv="Content-Security-Policy"]').count()) === 1);
   await ctx.close();
 }
 
