@@ -42,50 +42,86 @@ const DATE_QUESTION = /^(what('?s| is)?|which|tell me)?\s*(the\s+)?(today'?s\s+)
 const OFFLINE_TASK = /(```|\b(write|rewrite|draft|translate|summari[sz]e|paraphrase|proofread|fix (this|my)|debug|refactor|explain (this|the) code|solve|calculate|simplify|prove)\b)/i;
 
 /**
- * Decides whether to search. Leans towards searching when a message mentions time or a live topic:
- * a wasted search costs a second and one credit, a missed one gives an outdated answer.
+ * Decides whether to search, and what to search for. Leans towards searching when a message mentions
+ * time or a live topic: a wasted search costs a second and one credit, a missed one gives an
+ * outdated (or invented) answer.
  * @param {string} message           The user's message.
  * @param {object} [options]
  * @param {boolean} [options.force]  The user switched on "Search the web".
- * @param {{content: string, sources?: Array}} [options.previousUser]       The message before this one.
+ * @param {Array<{content: string}>} [options.previousUsers]  The user's earlier messages, oldest first.
+ * @param {{content: string}} [options.previousUser]          Shorthand for one earlier message.
  * @param {{content: string, sources?: Array}} [options.previousAssistant]  The reply before this one.
  * @returns {{search: boolean, query: string}}
  */
-export const decideSearch = (message, { force = false, previousUser, previousAssistant } = {}) => {
-    const text = String(message || "").replace(/\s+/g, " ").trim();
-    const query = text.slice(0, MAX_QUERY_CHARS);
-    if (force) return { search: text.length > 0, query };
-    if (text.length < 3 || GREETING.test(text)) return { search: false, query };
-    // Long pasted text (an article to summarise, code to review) is about that text, not the web.
-    if (text.length > 1500) return { search: false, query };
+export const decideSearch = (message, { force = false, previousUsers, previousUser, previousAssistant } = {}) => {
+    const text = flat(message);
+    const earlier = (previousUsers ?? (previousUser ? [previousUser] : []))
+        .slice(-2)
+        .map((m) => flat(m?.content))
+        .filter(Boolean);
+    // "2026?", "i am asking about big boss" or "who won?" mean nothing to a search engine on their own:
+    // the earlier question is put in front of them.
+    const afterWebAnswer = Boolean(previousAssistant?.sources?.length);
+    const query = needsContext(text, afterWebAnswer) && earlier.length ? withContext(earlier, text) : text.slice(0, MAX_QUERY_CHARS);
+    const result = (search) => ({ search, query });
 
+    if (force) return result(text.length > 0);
+    if (text.length < 3 || GREETING.test(text)) return result(false);
+    // Long pasted text (an article to summarise, code to review) is about that text, not the web.
+    if (text.length > 1500) return result(false);
     // The model is told the date and time in every message, so asking for them needs no search.
-    if (DATE_QUESTION.test(text)) return { search: false, query };
+    if (DATE_QUESTION.test(text)) return result(false);
 
     const mentionsTime = TIME_WORDS.test(text) || YEAR.test(text);
     const liveTopic = LIVE_TOPICS.test(text);
-    if (OFFLINE_TASK.test(text) && !mentionsTime) return { search: false, query };
-    if (mentionsTime || liveTopic) return { search: true, query };
+    if (OFFLINE_TASK.test(text) && !mentionsTime) return result(false);
+    if (mentionsTime || liveTopic) return result(true);
 
-    // A short follow-up to an answer that used the web ("and yesterday?", "what about Pune?")
-    // searches again, with the earlier question for context.
-    if (previousAssistant?.sources?.length && previousUser?.content && looksLikeFollowUp(text)) {
-        const earlier = String(previousUser.content).replace(/\s+/g, " ").trim();
-        return { search: true, query: `${earlier} ${text}`.slice(0, MAX_QUERY_CHARS) };
+    // A follow-up or correction to an answer that used the web ("and yesterday?", "what about Pune?",
+    // "i am asking about Bigg Boss") searches again, with the earlier question for context.
+    if (previousAssistant?.sources?.length && earlier.length && (CORRECTION.test(text) || looksLikeFollowUp(text))) {
+        return result(true);
     }
-    return { search: false, query };
+    return result(false);
 };
+
+const flat = (value) => String(value || "").replace(/\s+/g, " ").trim();
+const wordCount = (text) => (text ? text.split(" ").length : 0);
+
+// The current message is kept whole; the earlier questions are shortened from the start if needed.
+function withContext(earlier, text) {
+    const current = text.slice(0, MAX_QUERY_CHARS);
+    const room = MAX_QUERY_CHARS - current.length - 1;
+    if (room <= 0) return current;
+    const before = earlier.join(" ");
+    return `${before.slice(Math.max(0, before.length - room))} ${current}`.trim();
+}
 
 // "and in Mumbai?", "what about yesterday", "same for Apple", "Delhi?" continue the previous question.
 // "explain recursion simply" starts a new one, even though it is short.
 const FOLLOW_UP_START = /^(and|also|plus|what about|how about|same (for|in|with)|then|now|in|for|at|on|vs\.?|versus|compared to|instead)\b/i;
 const NEW_QUESTION_START = /^(what|who|why|how|when|where|which|explain|define|tell|write|give|show|list|make|can|could|should|is|are|do|does)\b/i;
+// "no, I meant…", "i am asking about…", "not that one", "actually…": the user corrects the topic.
+const CORRECTION = /^(no[,.!]?\s+)?(i (meant|mean|am asking|was asking|asked)|i'?m asking|im asking|not (that|this)|actually)\b/i;
+// Reactions to an answer, which need no new search.
+const REACTION = /^(thanks|thank you|thx|ok|okay|great|nice|cool|wow|lol|haha|hmm|yes|yeah|yep|no|nope|good|perfect|awesome)\b/i;
+
 function looksLikeFollowUp(text) {
-    if (text.length > 80) return false;
+    if (text.length > 80 || REACTION.test(text)) return false;
     if (FOLLOW_UP_START.test(text)) return true;
-    return text.split(" ").length <= 3 && !NEW_QUESTION_START.test(text);
+    return wordCount(text) <= 3 && !NEW_QUESTION_START.test(text);
 }
 
+// Whether a message only makes sense together with the earlier question.
+// "2026?", "who won?", "in Mumbai" do; "bitcoin price" or "weather Pune" are complete on their own.
+const SUBJECTLESS = /^(who won|winners?|results?|scores?|when|where|why|how|and|really|which one)\b/i;
+function needsContext(text, afterWebAnswer) {
+    const words = wordCount(text);
+    if (CORRECTION.test(text) || FOLLOW_UP_START.test(text)) return true;
+    if (words <= 2) return !LIVE_TOPICS.test(text) || SUBJECTLESS.test(text);
+    // Longer fragments ("season 20 winner") continue the topic only right after a web answer.
+    return afterWebAnswer && words <= 8 && !NEW_QUESTION_START.test(text);
+}
 const NEWS_WORDS = /\b(news|headlines?|breaking|today|yesterday|tonight|this week|latest)\b/i;
 
 // ---- 2. Searching ----

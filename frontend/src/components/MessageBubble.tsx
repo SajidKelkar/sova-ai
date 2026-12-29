@@ -20,6 +20,7 @@ const CAN_SPEAK = typeof window !== 'undefined' && 'speechSynthesis' in window;
 function toSpeakableText(markdown: string): string {
   return markdown
     .replace(/```[\s\S]*?```/g, ' (code block skipped) ')
+    .replace(/\s?\[\d{1,2}(?:\s*,\s*\d{1,2})*\](?![(:])/g, '')
     .replace(/`([^`]*)`/g, '$1')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
@@ -198,7 +199,7 @@ export const MessageBubble = memo(function MessageBubble({
               >
                 <Suspense fallback={<div className="markdown-body whitespace-pre-wrap">{message.content}</div>}>
                   {/* Code colouring is the slow part, so it waits until the reply is complete. */}
-                  <LazyMarkdownRenderer content={message.content} highlight={!isStreaming} />
+                  <LazyMarkdownRenderer content={message.content} highlight={!isStreaming} sources={message.sources} />
                 </Suspense>
               </div>
 

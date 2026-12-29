@@ -214,3 +214,36 @@ test("Tavily: news asks for recent pages only and leaves out video and social si
     assert.ok(bodies[0].exclude_domains.includes("youtube.com") && bodies[0].exclude_domains.includes("instagram.com"));
     assert.equal(bodies[0].search_depth, "basic");
 });
+
+test("the Bigg Boss conversation: corrections and short follow-ups search, with the earlier question", () => {
+    const web = { content: "...", sources: [{ title: "t", url: "https://x.com" }] };
+    const noWeb = { content: "..." };
+    const q1 = "who is the winner of bb 2026";
+    assert.equal(decideSearch(q1).search, true);
+
+    const correction = decideSearch("i am asking about big boss", { previousUsers: [{ content: q1 }], previousAssistant: web });
+    assert.equal(correction.search, true, "a correction after a web answer searches again");
+    assert.equal(correction.query, "who is the winner of bb 2026 i am asking about big boss");
+
+    const year = decideSearch("2026?", { previousUsers: [{ content: q1 }, { content: "i am asking about big boss" }], previousAssistant: noWeb });
+    assert.equal(year.search, true);
+    assert.equal(year.query, "who is the winner of bb 2026 i am asking about big boss 2026?");
+
+    const full = decideSearch("who is the bigboss season 20 winner?", { previousUsers: [{ content: q1 }], previousAssistant: web });
+    assert.equal(full.search, true);
+    assert.equal(full.query, "who is the bigboss season 20 winner?", "a complete question is searched as it is");
+});
+
+test("short messages get context only when they need it", () => {
+    const earlier = { previousUsers: [{ content: "IPL final 2026" }], previousAssistant: { content: "...", sources: [{ title: "t", url: "https://x.com" }] } };
+    assert.equal(decideSearch("who won?", earlier).query, "IPL final 2026 who won?");
+    assert.equal(decideSearch("bitcoin price", earlier).query, "bitcoin price", "complete on its own");
+    assert.equal(decideSearch("no, I meant the women's final", earlier).query, "IPL final 2026 no, I meant the women's final");
+});
+
+test("reactions to a web answer do not search", () => {
+    const earlier = { previousUsers: [{ content: "petrol price today" }], previousAssistant: { content: "...", sources: [{ title: "t", url: "https://x.com" }] } };
+    for (const text of ["thanks that's helpful", "ok great", "wow", "nice one"]) {
+        assert.equal(decideSearch(text, earlier).search, false, text);
+    }
+});

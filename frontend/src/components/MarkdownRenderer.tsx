@@ -13,6 +13,8 @@ import remarkGfm from 'remark-gfm';
 
 interface MarkdownRendererProps {
   content: string;
+  /** Web pages the reply is based on. Citations like [1] or [1, 2] become small links to them. */
+  sources?: { title: string; url: string }[];
   /** Off while a reply is still typing out: highlighting code on every step was slow. */
   highlight?: boolean;
 }
@@ -116,9 +118,53 @@ const MARKDOWN_COMPONENTS: Components = {
     );
   },
 };
+// ---- Citations ----
+// Models cite web results as [1], [2] or [1, 2]. They become small numbered badges that open the
+// source; a number with no matching source is removed. Replies without sources are left exactly as
+// written (a list like [1, 2, 3] in normal text stays). Code (blocks and `inline`) is never touched.
+const CITATION = /\s?\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\](?![(:])/g;
+const CITE_PREFIX = '#cite-';
+
+function linkCitations(markdown: string, sourceCount: number): string {
+  if (sourceCount === 0) return markdown;
+  return markdown
+    .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/)
+    .map((part, index) => {
+      if (index % 2 === 1) return part; // inside a code block
+      return part.replace(CITATION, (_match, numbers: string) => {
+        const valid = numbers
+          .split(',')
+          .map((n) => Number(n.trim()))
+          .filter((n) => n >= 1 && n <= sourceCount);
+        return valid.map((n) => ` [${n}](${CITE_PREFIX}${n})`).join('');
+      });
+    })
+    .join('');
+}
+
+function citationLink(sources: { title: string; url: string }[]): Components['a'] {
+  return function CitationOrLink({ children, href }) {
+    if (href?.startsWith(CITE_PREFIX)) {
+      const source = sources[Number(href.slice(CITE_PREFIX.length)) - 1];
+      if (!source) return null;
+      return (
+        <a href={source.url} target="_blank" rel="noopener noreferrer nofollow" referrerPolicy="no-referrer" className="citation" title={source.title}>
+          {children}
+        </a>
+      );
+    }
+    return (
+      <a href={href} target="_blank" rel="noopener noreferrer">
+        {children}
+      </a>
+    );
+  };
+}
+
 export const MarkdownRenderer = memo(function MarkdownRenderer({
   content,
   highlight = true,
+  sources,
 }: MarkdownRendererProps) {
   const [highlightPlugin, setHighlightPlugin] = useState<
     typeof import('rehype-highlight').default | null
@@ -148,14 +194,21 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
     [highlight, highlightPlugin],
   );
 
+  const sourceCount = sources?.length ?? 0;
+  const text = useMemo(() => linkCitations(content, sourceCount), [content, sourceCount]);
+  const components = useMemo(
+    () => (sources?.length ? { ...MARKDOWN_COMPONENTS, a: citationLink(sources) } : MARKDOWN_COMPONENTS),
+    [sources],
+  );
+
   return (
     <div className="markdown-body">
       <ReactMarkdown
         remarkPlugins={REMARK_PLUGINS}
         rehypePlugins={rehypePlugins}
-        components={MARKDOWN_COMPONENTS}
+        components={components}
       >
-        {content}
+        {text}
       </ReactMarkdown>
     </div>
   );

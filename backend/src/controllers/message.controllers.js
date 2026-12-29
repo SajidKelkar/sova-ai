@@ -378,7 +378,7 @@ const sendStreamedReply = async (req, res, prepared) => {
         const previous = prepared.oldMessages;
         const decision = decideSearch(prepared.content, {
             force: prepared.forceSearch,
-            previousUser: previous.findLast?.((m) => m.role === "user"),
+            previousUsers: previous.filter((m) => m.role === "user"),
             previousAssistant: previous.findLast?.((m) => m.role === "assistant")
         });
         let sources = [];

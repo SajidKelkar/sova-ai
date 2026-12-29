@@ -221,6 +221,9 @@ const waitDone = (page) => page.waitForFunction(() => !document.querySelector("[
   check("search: numbered source chips under the reply", (await chips.count()) === 2 && /1\s*news\.example\.com/.test(await chips.first().innerText()), String(await chips.count()));
   check("search: links open safely in a new tab", (await chips.first().getAttribute("target")) === "_blank" && /noopener/.test(await chips.first().getAttribute("rel")) && /noreferrer/.test(await chips.first().getAttribute("rel")));
   check("search: the insecure http result is never shown", await page.locator("a[href^='http://']").count() === 0);
+  const badge = page.locator(".assistant-message-content a.citation").first();
+  check("citations show as numbered badges linking to the source", (await badge.innerText().catch(() => "")) === "1" && (await badge.getAttribute("href")) === "https://news.example.com/today");
+  check("no raw [1] markers left in the text", !/\[\d\]/.test(await replies(page).last().innerText()));
   await page.reload({ waitUntil: "networkidle" });
   check("search: sources are still there after a refresh", await appears(page.locator("[aria-label=Sources] a").first(), 8000));
 
