@@ -191,6 +191,21 @@ await call("/api/user/signup", { method: "POST", body: { name: "Stream Tester Tw
   check("Stop while searching keeps nothing", gone);
 }
 
+// 8d) Weather questions use live weather data, not a web search
+cookie = "";
+await call("/api/user/signup", { method: "POST", body: { name: "Weather Tester", email: `weather${Date.now()}@test.com`, password: "Str0ng!Passw0rd" } });
+{
+  const w = await stream("/api/message/", { content: "weather in Pune today", model: "openrouter/free" });
+  const status = w.events.find((e) => e.ev === "status")?.data;
+  const src = w.events.find((e) => e.ev === "sources")?.data?.sources || [];
+  check("a weather question checks the live weather (not a web search)", status?.stage === "weather" && /Weather data used: Pune, Test State, Testland/.test(w.text), JSON.stringify(status) + " " + w.text.slice(0, 160));
+  check("...and links to the live forecast for that place", src.length === 1 && src[0].url === "https://www.google.com/search?q=weather%20Pune%2C%20Test%20State%2C%20Testland", JSON.stringify(src));
+
+  const mine = await stream("/api/message/", { content: "give me link to see live weather in my city", model: "openrouter/free" });
+  const mineSrc = mine.events.find((e) => e.ev === "sources")?.data?.sources || [];
+  check("no city given: a link for the weather where the user is, and a question back", /Which city do you mean/.test(mine.text) && mineSrc[0]?.url === "https://www.google.com/search?q=weather%20near%20me", mine.text.slice(0, 120));
+}
+
 // A fresh account again: the searches above used this one's messages per minute.
 cookie = "";
 await call("/api/user/signup", { method: "POST", body: { name: "Stream Tester Three", email: `stream3${Date.now()}@test.com`, password: "Str0ng!Passw0rd" } });

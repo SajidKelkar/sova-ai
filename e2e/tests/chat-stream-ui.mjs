@@ -123,6 +123,9 @@ const waitDone = (page) => page.waitForFunction(() => !document.querySelector("[
   await box(page).fill("Phone stream test");
   await page.getByRole("button", { name: "Send message" }).click();
   check("phone: Stop button visible while replying", await appears(page.getByRole("button", { name: "Stop replying" })));
+  check("phone: the message box uses 16px text (iPhones do not zoom in when it is tapped)", (await box(page).evaluate((el) => parseFloat(getComputedStyle(el).fontSize))) >= 16);
+  const looseHover = await page.evaluate(() => { const loose = []; const walk = (rules, inHover) => { for (const r of rules) { if (r.media) walk(r.cssRules, inHover || /hover:\s*hover/.test(r.media.mediaText)); else if (r.cssRules && !r.selectorText) walk(r.cssRules, inHover); else if (!inHover && (r.selectorText || "").includes(":hover")) loose.push(r.selectorText); } }; for (const sheet of document.styleSheets) { const own = Boolean(sheet.href && sheet.href.startsWith(location.origin)); /* Sova's CSS is a file; inline sheets come from Google's button */ if (!own) continue; try { walk(sheet.cssRules, false); } catch {} } return { canHover: matchMedia("(hover: hover)").matches, loose }; });
+  check("phone: hover styles are off on touch screens", !looseHover.canHover && looseHover.loose.length === 0, JSON.stringify(looseHover));
   await waitDone(page);
   check("phone: the reply is complete", /Tip: type a message/.test(await lastReplyText(page)));
   await box(page).fill("second on phone");
@@ -267,6 +270,18 @@ const waitDone = (page) => page.waitForFunction(() => !document.querySelector("[
   page.on("request", (r) => { if (r.method() === "GET" && /\/api\/message\/[a-f\d]{24}$/.test(r.url())) prefetched = true; });
   await page.locator("aside >> text=second chat question").hover();
   check("pointing at a chat starts loading it before the click", await eventually(() => prefetched, 3000));
+  await ctx.close();
+}
+
+// 10b) Weather: "Checking the live weather", then a link to the live forecast
+{
+  const { ctx, page } = await signedInPage();
+  await send(page, "will it rain tomorrow in Mumbai?");
+  const status = page.getByRole("status", { name: "Sova is thinking" });
+  check("weather: the label says it is checking the live weather", await eventually(async () => /Checking the live weather/.test(await status.innerText().catch(() => "")), 5000));
+  await waitDone(page);
+  const chip = page.locator("[aria-label=Sources] a").first();
+  check("weather: the source opens the live forecast", (await chip.getAttribute("href"))?.startsWith("https://www.google.com/search?q=weather%20Mumbai") && /google\.com/.test(await chip.innerText()));
   await ctx.close();
 }
 

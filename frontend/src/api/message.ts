@@ -26,9 +26,11 @@ export interface NormalizedMessage {
   stopped?: boolean;
   /** Web pages the reply is based on. */
   sources?: MessageSource[];
-  /** While waiting for the first words: Sova is searching the web. */
-  searching?: boolean;
+  /** While waiting for the first words: Sova is searching the web, or checking the weather. */
+  searching?: SearchStage;
 }
+
+export type SearchStage = 'web' | 'weather';
 
 export interface MessageSource {
   title: string;
@@ -207,8 +209,8 @@ export interface StreamReplyOptions {
   onChatId?: (info: { chatId: string; isNewChat: boolean; topic?: string }) => void;
   /** Each new piece of the reply text. */
   onDelta: (text: string) => void;
-  /** Sova started a web search for this message. */
-  onSearching?: () => void;
+  /** Sova started looking something up for this message (a web search or the weather). */
+  onSearching?: (stage: SearchStage) => void;
   /** The web pages the reply will be based on. */
   onSources?: (sources: MessageSource[]) => void;
 }
@@ -287,8 +289,8 @@ export async function streamReply(options: StreamReplyOptions): Promise<StreamRe
         });
       } else if (event === 'delta' && typeof obj.t === 'string') {
         onDelta(obj.t);
-      } else if (event === 'status' && obj.stage === 'searching') {
-        onSearching?.();
+      } else if (event === 'status' && (obj.stage === 'searching' || obj.stage === 'weather')) {
+        onSearching?.(obj.stage === 'weather' ? 'weather' : 'web');
       } else if (event === 'sources') {
         const sources = readSources(obj.sources);
         if (sources) onSources?.(sources);

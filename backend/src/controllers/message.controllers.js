@@ -5,6 +5,7 @@ import mongoose from "mongoose";
 import { generateAiResponse, describeAiError, STREAM_MAX_MS } from "../service/openRouterService.js";
 import { streamWithFallback } from "../service/aiChain.js";
 import { buildWebContext, decideSearch, publicSources, runWebSearch } from "../service/webSearch.js";
+import { isWeatherQuestion, lookUpWeather } from "../service/weather.js";
 import { updateSummaryIfNeeded } from "../service/summaryService.js";
 import { buildMessagesForAI } from "../utils/chatContext.js";
 import { redisClient } from "../config/redis.js";
@@ -385,7 +386,19 @@ const sendStreamedReply = async (req, res, prepared) => {
         });
         let sources = [];
         let webContext = "";
-        if (decision.search) {
+        // Weather questions get live data from a weather service instead of a web search (which would
+        // return articles about weather). A follow-up like "and tomorrow?" uses the earlier question.
+        const weatherQuestion = isWeatherQuestion(prepared.content)
+            ? prepared.content
+            : decision.search && isWeatherQuestion(decision.query) ? decision.query : null;
+        if (weatherQuestion) {
+            send("status", { stage: "weather" });
+            const weather = await lookUpWeather({ question: weatherQuestion, signal: stop.signal });
+            if (stop.signal.aborted) return;
+            sources = weather.sources;
+            if (sources.length) send("sources", { sources });
+            webContext = weather.context;
+        } else if (decision.search) {
             send("status", { stage: "searching" });
             const { results, reason } = await runWebSearch({ query: decision.query, userId: req.user._id, signal: stop.signal });
             if (stop.signal.aborted) return; // Stopped while searching: nothing written, nothing kept.

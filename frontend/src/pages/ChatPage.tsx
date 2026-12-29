@@ -696,7 +696,7 @@ export function ChatPage() {
           content,
           webSearch: options?.webSearch === true,
           signal: live.controller.signal,
-          onSearching: () => updateReply({ searching: true }),
+          onSearching: (stage) => updateReply({ searching: stage }),
           onSources: (sources) => updateReply({ sources }),
           onChatId: ({ chatId, isNewChat, topic }) => {
             live.chatId = chatId;

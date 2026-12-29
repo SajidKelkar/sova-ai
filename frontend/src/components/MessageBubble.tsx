@@ -191,7 +191,7 @@ export const MessageBubble = memo(function MessageBubble({
 
         <div className="min-w-0 flex-1 pt-[3px]">
           {isWaitingForFirstWords ? (
-            <ThinkingIndicator searching={Boolean(message.searching)} sourceCount={message.sources?.length ?? 0} />
+            <ThinkingIndicator stage={message.searching} sourceCount={message.sources?.length ?? 0} />
           ) : (
             <>
               <div

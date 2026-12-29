@@ -93,12 +93,14 @@ if (!useRealAi) {
         const history = chatRequest.messages.filter((m) => m.role !== "system").length;
         const web = chatRequest.messages.find((m) => m.role === "system" && m.content.includes("<web_results>"));
         const webLine = web ? `Web results used: ${(web.content.match(/^\[\d+\] /gm) || []).length} [1]\n\n` : "";
+        const weather = chatRequest.messages.find((m) => m.role === "system" && /Live weather data for|did not say which place/.test(m.content));
+        const weatherLine = weather ? (/did not say which place/.test(weather.content) ? "Which city do you mean? [1]\n\n" : "Weather data used: " + /Live weather data for ([^(]+)/.exec(weather.content)[1].trim() + " [1]\n\n") : "";
         const longPart = /longreply/i.test(last)
             ? Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1}: this is a long streamed answer used to test scrolling and the Stop button.`).join("\n\n") + "\n\n"
             : "";
         return (
             `**Mock reply** (no real AI key set). You said:\n\n> ${last.slice(0, 200)}\n\n` +
-            `Messages in context: ${history}\n\n` + webLine + longPart +
+            `Messages in context: ${history}\n\n` + webLine + weatherLine + longPart +
             "```js\nfunction greet(name) {\n  return `Hello, ${name}!`;\n}\n```\n\n" +
             "| Feature | Status |\n|---|---|\n| Markdown | ok |\n| Code | ok |\n\n" +
             "Tip: type a message containing `fail` to test the error path, or `slow` for an 8-second reply."
@@ -146,6 +148,24 @@ if (!useRealSearch) {
             { title: "Mock Encyclopedia", url: "https://wiki.example.org/topic", content: "Background facts for the test." },
             { title: "Insecure link (dropped)", url: "http://insecure.example.com", content: "should never be shown" },
         ];
+    };
+}// ---- weather service stand-in (Open-Meteo), so tests never depend on the internet ----
+{
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url, options) => {
+        const href = String(url);
+        const reply = (body) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+        if (href.startsWith("https://geocoding-api.open-meteo.com/")) {
+            const name = new URL(href).searchParams.get("name") || "";
+            return reply(/nowhere/i.test(name) ? { results: [] } : { results: [{ name, admin1: "Test State", country: "Testland", latitude: 1, longitude: 2 }] });
+        }
+        if (href.startsWith("https://api.open-meteo.com/")) {
+            return reply({
+                current: { time: "2026-12-30T12:00", temperature_2m: 27, apparent_temperature: 28, relative_humidity_2m: 50, wind_speed_10m: 10, weather_code: 2, precipitation: 0 },
+                daily: { weather_code: [2, 61, 1], temperature_2m_max: [30, 26, 29], temperature_2m_min: [18, 17, 18], precipitation_probability_max: [10, 80, 5], sunrise: ["2026-12-30T07:00"], sunset: ["2026-12-30T18:00"] }
+            });
+        }
+        return realFetch(url, options);
     };
 }// ---- Google sign-in stand-in (tests only): "test-google|<sub>|<email>|<verified>|<name>" ----
 {
