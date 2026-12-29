@@ -1,11 +1,15 @@
 import { hitRateLimit } from "../utils/rateLimit.js";
+import { takePrefetched } from "./sendPrefetch.js";
 
 // Sending a message costs AI tokens, so it has a tighter limit than ordinary requests.
 const MESSAGES_PER_MINUTE = 12;
 
 const messageRateLimiter = async (req, res, next) => {
     try {
-        const { count, retryAfter } = await hitRateLimit(`rate-limit:message:${req.userId}`, 60);
+        const prefetched = await takePrefetched(req, "messageLimit");
+        const { count, retryAfter } = prefetched
+            ? prefetched.value
+            : await hitRateLimit(`rate-limit:message:${req.userId}`, 60);
 
         if (count > MESSAGES_PER_MINUTE) {
             res.set("Retry-After", String(retryAfter));

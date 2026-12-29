@@ -5,6 +5,7 @@ import authenticatedRateLimiter from "../middlewares/authenticatedRateLimiter.js
 import messageRateLimiter from "../middlewares/messageRateLimiter.js";
 import tokenUsageMiddleware from "../middlewares/tokenUsageMiddleware.js";
 import loadUserMiddleware from "../middlewares/loadUserMiddleware.js";
+import sendPrefetch from "../middlewares/sendPrefetch.js";
 
 const messageRouter = express.Router();
 
@@ -23,6 +24,8 @@ messageRouter.use((req, _res, next) => {
     next();
 });
 messageRouter.use(timed("auth", userAuthMiddleware));
+// For sending: starts the independent checks below at the same time (see sendPrefetch).
+messageRouter.use(sendPrefetch);
 messageRouter.use(timed("rateLimit", authenticatedRateLimiter));
 
 const sendChecks = [

@@ -1,4 +1,5 @@
 import { redisClient } from "../config/redis.js";
+import { takePrefetched } from "./sendPrefetch.js";
 
 const tokenUsageMiddleware = async (req, res, next) => {
     try {
@@ -15,7 +16,8 @@ const tokenUsageMiddleware = async (req, res, next) => {
         const key = `token-usage:${req.userId}`;
         const remainingTime = Math.max(1, Math.ceil((resetAt.getTime() - Date.now()) / 1000));
         // The counter and its expiry in one round trip.
-        const [cachedUsage, cachedTtl] = await redisClient.multi().get(key).ttl(key).exec();
+        const prefetched = req.usageWasReset ? null : await takePrefetched(req, "usage");
+        const [cachedUsage, cachedTtl] = prefetched ? prefetched.value : await redisClient.multi().get(key).ttl(key).exec();
         const parsedCachedUsage = cachedUsage === null ? null : Number(cachedUsage);
         const hasValidCachedUsage =
             Number.isSafeInteger(parsedCachedUsage) && parsedCachedUsage >= 0;

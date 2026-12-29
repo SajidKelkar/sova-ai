@@ -251,8 +251,11 @@ const saveExchange = async (req, { chat, isNewChat, modelToUse, content }, { aiR
 };
 
 // The body of a successful reply: the same fields for the JSON answer and the stream's "done" event.
-const replyPayload = (req, prepared, saved, { aiReply, usage }) => ({
+const replyPayload = (req, prepared, saved, { aiReply, usage, model, provider }) => ({
     message: "Message sent successfully",
+    // Which service and model wrote the reply (useful to compare speed and quality).
+    provider,
+    model,
     chatId: prepared.chat._id,
     topic: saved.topic,
     reply: aiReply,
