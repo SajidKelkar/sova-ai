@@ -34,7 +34,7 @@ export const configuredFallbackProviders = () => {
             name: "gemini",
             url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
             apiKey: env("GEMINI_API_KEY"),
-            model: env("GEMINI_MODEL") || "gemini-2.5-flash-lite",
+            model: env("GEMINI_MODEL") || "gemini-3.1-flash-lite",
             streamUsage: false
         });
     }
@@ -55,7 +55,7 @@ export const configuredFallbackProviders = () => {
                 name: "cloudflare",
                 url: `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`,
                 apiKey: env("CLOUDFLARE_API_TOKEN"),
-                model: env("CLOUDFLARE_MODEL") || "@cf/meta/llama-3.1-8b-instruct",
+                model: env("CLOUDFLARE_MODEL") || "@cf/google/gemma-4-26b-a4b-it",
                 streamUsage: false
             });
         }
@@ -67,6 +67,11 @@ const isCoolingDown = (name) => (cooldownUntil.get(name) || 0) > Date.now();
 
 const noteFailure = (name, error) => {
     const status = error?.statusCode;
+    // A model that does not exist (any more) will not come back soon: skip it for the longest time.
+    if (status === 404 || status === 410) {
+        cooldownUntil.set(name, Date.now() + MAX_COOLDOWN_MS);
+        return;
+    }
     if (status === 429 || status === 402) {
         const retryAfterMs = Number(error?.retryAfter) > 0 ? error.retryAfter * 1000 : COOLDOWN_MS;
         cooldownUntil.set(name, Date.now() + Math.min(retryAfterMs, MAX_COOLDOWN_MS));

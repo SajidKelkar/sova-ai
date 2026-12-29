@@ -314,3 +314,16 @@ test("when every provider fails, the error lists what was tried (names and codes
         }));
     } finally { close(groq); }
 });
+
+test("a retired model (404/410) is skipped on the next messages", async () => {
+    let geminiCalls = 0;
+    const gemini = await startServer((_req, res) => { geminiCalls += 1; res.writeHead(410); res.end(); });
+    const groq = await startServer((_req, res) => sseReply(res, ["ok"]));
+    try {
+        await withEnv({ GEMINI_API_KEY: "g", GROQ_API_KEY: "q" }, () => routeFetch({ [GEMINI]: urlOf(gemini), [GROQ]: urlOf(groq) }, async () => {
+            await withOpenRouter(openRouterFails(503), () => streamWithFallback({ model: "m", messages }));
+            await withOpenRouter(openRouterFails(503), () => streamWithFallback({ model: "m", messages }));
+            assert.equal(geminiCalls, 1, "asked once, then skipped");
+        }));
+    } finally { close(gemini); close(groq); }
+});
