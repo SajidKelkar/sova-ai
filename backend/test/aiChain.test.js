@@ -5,6 +5,7 @@ import http from "node:http";
 process.env.OPENROUTER_API_KEY = "test-key";
 process.env.AI_FALLBACK_FIRST_DATA_MS = "400";
 process.env.OPENROUTER_STREAM_IDLE_MS = "300";
+process.env.AI_FALLBACK_FIRST_WORDS_MS = "500";
 
 const { default: openRouter } = await import("../src/config/openRouter.js");
 const { streamOpenAiCompatible } = await import("../src/service/openAiCompatible.js");
@@ -243,4 +244,37 @@ test("chain: OPENROUTER_MODEL replaces the random free router", async () => {
         await withOpenRouter(async (req) => { requested = req.chatRequest.model; return openRouterStreams(["ok"])(); }, () => streamWithFallback({ model: "openrouter/free", messages }));
     });
     assert.equal(requested, "vendor/good-model:free");
+});
+
+test("chain: a model that only 'thinks' for too long hands over to the next provider", async () => {
+    const groq = await startServer((_req, res) => sseReply(res, ["fast ", "answer"]));
+    try {
+        await withEnv({ GROQ_API_KEY: "q", GEMINI_API_KEY: "" }, () => routeFetch({ [GROQ]: urlOf(groq) }, async () => {
+            // Reasoning chunks every 100 ms (so it never goes quiet), but no words for a long time.
+            const thinker = async (_req, options) => (async function* () {
+                for (let i = 0; i < 50; i += 1) {
+                    if (options?.signal?.aborted) throw Object.assign(new Error("aborted"), { name: "RequestAbortedError" });
+                    await sleep(100);
+                    yield { choices: [{ index: 0, delta: { reasoning: "hmm " } }] };
+                }
+                yield { choices: [{ index: 0, delta: { content: "too late" } }] };
+            })();
+            const started = Date.now();
+            const result = await withOpenRouter(thinker, () => streamWithFallback({ model: "m", messages }));
+            assert.equal(result.provider, "groq");
+            assert.equal(result.aiReply, "fast answer");
+            assert.ok(Date.now() - started < 2500, `${Date.now() - started}ms`);
+        }));
+    } finally { close(groq); }
+});
+
+test("chain: the last provider may think as long as it needs (no words cap)", async () => {
+    await withEnv({ GROQ_API_KEY: "", GEMINI_API_KEY: "" }, async () => {
+        const slowThinker = async () => (async function* () {
+            for (let i = 0; i < 8; i += 1) { await sleep(100); yield { choices: [{ index: 0, delta: { reasoning: "hmm " } }] }; }
+            yield { choices: [{ index: 0, delta: { content: "worth the wait" } }] };
+        })();
+        const result = await withOpenRouter(slowThinker, () => streamWithFallback({ model: "m", messages }));
+        assert.equal(result.aiReply, "worth the wait");
+    });
 });

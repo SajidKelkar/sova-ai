@@ -8,16 +8,31 @@ import loadUserMiddleware from "../middlewares/loadUserMiddleware.js";
 
 const messageRouter = express.Router();
 
-// When the request arrived, to measure how long the checks below take before the AI starts.
+// Records how long each check takes before the AI starts (sent back in the stream's first event as
+// serverMs and steps), so slow steps can be found on the live server. Times only, no data.
+const timed = (name, middleware) => (req, res, next) => {
+    const started = Date.now();
+    return middleware(req, res, (error) => {
+        (req.timings ||= {})[name] = Date.now() - started;
+        next(error);
+    });
+};
+
 messageRouter.use((req, _res, next) => {
     req.receivedAt = Date.now();
     next();
 });
-messageRouter.use(userAuthMiddleware);
-messageRouter.use(authenticatedRateLimiter);
+messageRouter.use(timed("auth", userAuthMiddleware));
+messageRouter.use(timed("rateLimit", authenticatedRateLimiter));
+
+const sendChecks = [
+    timed("messageLimit", messageRateLimiter),
+    timed("user", loadUserMiddleware),
+    timed("usage", tokenUsageMiddleware)
+];
 
 messageRouter.get("/:chatId", loadUserMiddleware, getMessage);
-messageRouter.post("/", messageRateLimiter, loadUserMiddleware, tokenUsageMiddleware, sendMessage);
-messageRouter.post("/:chatId", messageRateLimiter, loadUserMiddleware, tokenUsageMiddleware, sendMessage);
+messageRouter.post("/", ...sendChecks, sendMessage);
+messageRouter.post("/:chatId", ...sendChecks, sendMessage);
 
 export default messageRouter;

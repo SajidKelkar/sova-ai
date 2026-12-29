@@ -367,7 +367,8 @@ const sendStreamedReply = async (req, res, prepared) => {
             isNewChat: createdChat,
             topic: prepared.chat.topic,
             // Time the server spent before this point, to measure the overhead before the AI starts.
-            serverMs: req.receivedAt ? Date.now() - req.receivedAt : undefined
+            serverMs: req.receivedAt ? Date.now() - req.receivedAt : undefined,
+            steps: req.timings
         });
 
         // Web search, only for messages that need current facts (or when the user asked for it).
@@ -477,11 +478,16 @@ export const sendMessage = async (req,res) =>{
 
     // Loading the chat (read-only) starts at the same time as taking the lock: one wait instead of two.
     // Its result is only used once the lock is held.
+    const timings = (req.timings ||= {});
+    const prepareStarted = Date.now();
     const preparing = prepareSend(req);
+    preparing.then(() => { timings.load = Date.now() - prepareStarted; }, () => {});
     preparing.catch(() => {}); // Awaited in handleSendMessage; avoids an "unhandled" warning if the lock is refused.
 
     if (lockKey) {
+        const lockStarted = Date.now();
         lockToken = await acquireLock(lockKey, SEND_LOCK_SECONDS);
+        timings.lock = Date.now() - lockStarted;
 
         if (!lockToken) {
             return res.status(409).json({

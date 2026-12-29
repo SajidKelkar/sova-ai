@@ -17,6 +17,9 @@ const positiveInteger = (name, fallback) => {
 };
 const FALLBACK_FIRST_DATA_MS = positiveInteger("AI_FALLBACK_FIRST_DATA_MS", 20_000);
 const LAST_FIRST_DATA_MS = positiveInteger("OPENROUTER_TIMEOUT_MS", 50_000);
+// With a backup available, a provider must start writing words within this time (thinking counts
+// as no words), so a slow reasoning model hands over instead of keeping the user waiting.
+const FALLBACK_FIRST_WORDS_MS = positiveInteger("AI_FALLBACK_FIRST_WORDS_MS", 15_000);
 // A provider that said "too many requests" or "out of credit" is skipped for a while, so every
 // message does not first wait for a provider that is known to be exhausted.
 const COOLDOWN_MS = positiveInteger("AI_PROVIDER_COOLDOWN_MS", 60_000);
@@ -83,13 +86,13 @@ export const streamWithFallback = async ({ model, messages, signal, onDelta }) =
     const steps = [
         {
             name: "openrouter",
-            run: (firstDataTimeoutMs, forward) =>
-                streamAiResponse({ model: env("OPENROUTER_MODEL") || model, messages, signal, onDelta: forward, firstDataTimeoutMs })
+            run: (firstDataTimeoutMs, forward, firstWordsTimeoutMs) =>
+                streamAiResponse({ model: env("OPENROUTER_MODEL") || model, messages, signal, onDelta: forward, firstDataTimeoutMs, firstWordsTimeoutMs })
         },
         ...configuredFallbackProviders().map((provider) => ({
             name: provider.name,
-            run: (firstDataTimeoutMs, forward) =>
-                streamOpenAiCompatible({ ...provider, messages, signal, onDelta: forward, firstDataTimeoutMs })
+            run: (firstDataTimeoutMs, forward, firstWordsTimeoutMs) =>
+                streamOpenAiCompatible({ ...provider, messages, signal, onDelta: forward, firstDataTimeoutMs, firstWordsTimeoutMs })
         }))
     ];
 
@@ -107,7 +110,11 @@ export const streamWithFallback = async ({ model, messages, signal, onDelta }) =
         const step = ordered[index];
         const isLast = index === ordered.length - 1;
         try {
-            const result = await step.run(isLast ? LAST_FIRST_DATA_MS : FALLBACK_FIRST_DATA_MS, forward);
+            const result = await step.run(
+                isLast ? LAST_FIRST_DATA_MS : FALLBACK_FIRST_DATA_MS,
+                forward,
+                isLast ? undefined : FALLBACK_FIRST_WORDS_MS
+            );
             return { ...result, provider: step.name };
         } catch (error) {
             lastError = error;

@@ -153,7 +153,7 @@ export class AiStreamTimeoutError extends Error {
     }
 }
 
-const streamOnce = async ({ model, messages, signal, onDelta, firstDataTimeoutMs = REQUEST_TIMEOUT_MS }) => {
+const streamOnce = async ({ model, messages, signal, onDelta, firstDataTimeoutMs = REQUEST_TIMEOUT_MS, firstWordsTimeoutMs }) => {
     // One controller for this attempt. It is aborted by the caller's signal (the user pressed Stop
     // or closed the page) or by one of the timers below.
     const controller = new AbortController();
@@ -164,6 +164,9 @@ const streamOnce = async ({ model, messages, signal, onDelta, firstDataTimeoutMs
     };
     let idleTimer = setTimeout(timeOut, firstDataTimeoutMs);
     const hardTimer = setTimeout(timeOut, STREAM_MAX_MS);
+    // Reasoning models can think silently for a long time. When another provider can take over, the
+    // first words must come within this time, thinking or not.
+    let wordsTimer = firstWordsTimeoutMs ? setTimeout(timeOut, firstWordsTimeoutMs) : 0;
     const forwardAbort = () => controller.abort();
     signal?.addEventListener("abort", forwardAbort, { once: true });
 
@@ -225,6 +228,8 @@ const streamOnce = async ({ model, messages, signal, onDelta, firstDataTimeoutMs
             if (typeof piece === "string" && piece.length > 0) {
                 text += piece;
                 onDelta?.(piece);
+                clearTimeout(wordsTimer);
+                wordsTimer = 0;
             }
             if (choice?.finishReason === "error") {
                 throw Object.assign(new Error("The AI provider ended the reply with an error"), {
@@ -240,6 +245,7 @@ const streamOnce = async ({ model, messages, signal, onDelta, firstDataTimeoutMs
     } finally {
         clearTimeout(idleTimer);
         clearTimeout(hardTimer);
+        clearTimeout(wordsTimer);
         signal?.removeEventListener("abort", forwardAbort);
         // Cancels the stream if it was not read to the end (Stop, timeout or an error chunk). That
         // closes the connection to the provider, so it stops generating (and billing) tokens nobody
@@ -266,7 +272,7 @@ const streamOnce = async ({ model, messages, signal, onDelta, firstDataTimeoutMs
  * A failed attempt is retried only if nothing was sent to the user yet, so a retry can never
  * repeat or mix up text the user already sees.
  */
-export const streamAiResponse = async ({ model, messages, signal, onDelta, firstDataTimeoutMs }) => {
+export const streamAiResponse = async ({ model, messages, signal, onDelta, firstDataTimeoutMs, firstWordsTimeoutMs }) => {
     const startedAt = Date.now();
     let sentAnything = false;
     const forward = (piece) => {
@@ -276,7 +282,7 @@ export const streamAiResponse = async ({ model, messages, signal, onDelta, first
 
     for (let attempt = 1; ; attempt += 1) {
         try {
-            return await streamOnce({ model, messages, signal, onDelta: forward, firstDataTimeoutMs });
+            return await streamOnce({ model, messages, signal, onDelta: forward, firstDataTimeoutMs, firstWordsTimeoutMs });
         } catch (error) {
             const canRetry =
                 !sentAnything &&

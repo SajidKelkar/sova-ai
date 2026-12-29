@@ -31,7 +31,8 @@ export const streamOpenAiCompatible = async ({
     streamUsage = false,
     signal,
     onDelta,
-    firstDataTimeoutMs
+    firstDataTimeoutMs,
+    firstWordsTimeoutMs
 }) => {
     const controller = new AbortController();
     let timedOut = false;
@@ -41,6 +42,8 @@ export const streamOpenAiCompatible = async ({
     };
     let idleTimer = setTimeout(timeOut, firstDataTimeoutMs);
     const hardTimer = setTimeout(timeOut, STREAM_MAX_MS);
+    // See openRouterService: a silent "thinking" model hands over to the next provider in time.
+    let wordsTimer = firstWordsTimeoutMs ? setTimeout(timeOut, firstWordsTimeoutMs) : 0;
     const forwardAbort = () => controller.abort();
     signal?.addEventListener("abort", forwardAbort, { once: true });
 
@@ -122,6 +125,8 @@ export const streamOpenAiCompatible = async ({
                 if (typeof piece === "string" && piece.length > 0) {
                     text += piece;
                     onDelta?.(piece);
+                    clearTimeout(wordsTimer);
+                    wordsTimer = 0;
                 }
             }
         }
@@ -136,6 +141,7 @@ export const streamOpenAiCompatible = async ({
     } finally {
         clearTimeout(idleTimer);
         clearTimeout(hardTimer);
+        clearTimeout(wordsTimer);
         signal?.removeEventListener("abort", forwardAbort);
         // Closes the connection if the stream was not read to the end, so the provider stops generating.
         reader?.cancel().catch(() => {});
