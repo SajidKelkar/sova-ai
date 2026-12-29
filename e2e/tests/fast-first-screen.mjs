@@ -1,5 +1,8 @@
 import { chromium } from "playwright";
-const b = await chromium.launch();
+// With a GPU (Windows here, like real users' browsers) the background effects stay on. Machines without
+// one (GitHub's Linux runners) are too slow for them, and the page switches to lite effects instead.
+const HAS_GPU = process.platform === "win32";
+const b = await chromium.launch(HAS_GPU ? { args: ["--enable-gpu", "--use-angle=d3d11", "--ignore-gpu-blocklist"] } : {});
 const results = []; const check = (n, ok, d = "") => { results.push(ok); console.log(ok ? "PASS" : "FAIL", n, ok ? "" : "-> " + d); };
 const URL = "http://localhost:5173/";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -15,9 +18,12 @@ const slowProfile = async (page, ms) => page.route(/\/api\/user\/profile$/, asyn
   check("guest: Log in / Sign up show without waiting for the server", (await page.locator(".auth-pill").isVisible()) && ms < 3000, `${ms}ms`);
   check("guest: message box is usable right away", await page.getByLabel("Message input").isEnabled());
   check("guest: background effects switch on only after the first paint", await page.evaluate(() => (window.__fxOnAt ?? Infinity) > (performance.getEntriesByName("first-contentful-paint")[0]?.startTime ?? 0)));
-  await page.waitForTimeout(2500);
-  check("effects switch on after the page is idle", (await page.evaluate(() => document.querySelector(".surface-app").dataset.fx)) === "on");
-  check("effects visible after fading in", await page.evaluate(() => getComputedStyle(document.querySelector(".atmosphere")).visibility === "visible" && Number(getComputedStyle(document.querySelector(".atmosphere")).opacity) > 0.9));
+  await page.waitForTimeout(5000); // longer than the frame-rate check (about 4 s)
+  if (HAS_GPU) {
+    check("effects switch on after the page is idle", (await page.evaluate(() => document.querySelector(".surface-app").dataset.fx)) === "on");
+    check("effects visible after fading in", await page.evaluate(() => getComputedStyle(document.querySelector(".atmosphere")).visibility === "visible" && Number(getComputedStyle(document.querySelector(".atmosphere")).opacity) > 0.9));
+    check("with a GPU the full effects are kept", !(await page.evaluate(() => document.documentElement.classList.contains("fx-lite"))));
+  }
   // 3) log in while the slow background check (no cookie) is still pending
   const email = `hint${Date.now()}@test.com`;
   await fetch("http://localhost:3000/api/user/signup", { method: "POST", headers: { "content-type": "application/json", origin: "http://localhost:5173" }, body: JSON.stringify({ name: "Hint User", email, password: "Str0ng!Passw0rd" }) });
@@ -85,6 +91,23 @@ const slowProfile = async (page, ms) => page.route(/\/api\/user\/profile$/, asyn
   check("when the server answers they are signed in", (await page.locator("aside >> text=New Chat").count()) === 1 && (await page.locator(".auth-pill").count()) === 0);
   check("the Log in dialog closed by itself", (await page.locator("#login-email").count()) === 0);
   await ctx.close();
+}
+// 9) Without graphics acceleration the page switches to lite effects and stays smooth
+{
+  const slow = await chromium.launch({ args: ["--disable-gpu"] });
+  const page = await (await slow.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
+  await page.goto(URL, { waitUntil: "networkidle" });
+  const lite = await page.waitForFunction(() => document.documentElement.classList.contains("fx-lite"), null, { timeout: 12000 }).then(() => true, () => false);
+  check("without a GPU the page switches to lite effects", lite);
+  check("lite effects: no blur and no animated background", await page.evaluate(() =>
+    getComputedStyle(document.querySelector(".atmosphere")).visibility === "hidden" &&
+    Array.from(document.querySelectorAll("*")).every((el) => ["none", ""].includes(getComputedStyle(el).backdropFilter || ""))));
+  await page.waitForTimeout(1500); // let the page settle after switching
+  const fps = await page.evaluate(() => new Promise((r) => { let n = 0; const t0 = performance.now(); const f = () => { n += 1; if (performance.now() - t0 < 1000) requestAnimationFrame(f); else r(n); }; requestAnimationFrame(f); }));
+  check("lite effects: the page draws smoothly", fps >= 30, `${fps} fps`);
+  await page.reload({ waitUntil: "networkidle" });
+  check("lite effects are remembered for the tab (no slow start after a refresh)", await page.evaluate(() => document.documentElement.classList.contains("fx-lite") && document.querySelector(".surface-app").dataset.fx !== "on"));
+  await slow.close();
 }
 console.log(results.every(Boolean) ? "ALL LOAD CHECKS PASSED" : "SOME LOAD CHECKS FAILED");
 await b.close();

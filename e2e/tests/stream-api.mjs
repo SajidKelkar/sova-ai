@@ -137,9 +137,14 @@ await call("/api/user/signup", { method: "POST", body: { name: "Stream Tester Tw
   const res = await fetch(`${API}/api/message/`, { method: "POST", headers: headers({ accept: "text/event-stream" }), body: JSON.stringify({ content: "slow new chat stopped early", model: "openrouter/free" }), signal: controller.signal });
   await res.body.getReader().read(); // the meta event
   controller.abort();
-  await sleep(600);
-  const recent = (await call("/api/chat/getRecentChats")).json?.chats || [];
-  check("a new chat stopped before any text is removed again", !recent.some((c) => c.topic === "slow new chat stopped early"));
+  // The server removes it right after it notices the closed connection; allow a slow machine time.
+  let removed = false;
+  for (let i = 0; i < 40 && !removed; i += 1) {
+    const recent = (await call("/api/chat/getRecentChats")).json?.chats || [];
+    removed = !recent.some((c) => c.topic === "slow new chat stopped early");
+    if (!removed) await sleep(250);
+  }
+  check("a new chat stopped before any text is removed again", removed);
 }
 
 // 9) Pages that do not ask for a stream still get the full JSON reply

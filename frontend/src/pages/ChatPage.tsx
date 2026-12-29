@@ -38,6 +38,7 @@ import { logout as apiLogout, deleteAccount as apiDeleteAccount } from '@/api/au
 import { ApiError, isAuthError } from '@/api/client';
 import { generateId } from '@/lib/id';
 import { createSmoothText } from '@/lib/smoothText';
+import { enableLiteEffects, prefersLiteEffects, watchFrameRate } from '@/lib/effectsQuality';
 import { DEFAULT_MODEL } from '@/api/config';
 import { clearDrafts, moveDraft, NEW_CHAT_DRAFT, writeDraft } from '@/lib/drafts';
 import { chatIdFromUrl, showChatInUrl } from '@/lib/chatUrl';
@@ -273,12 +274,26 @@ export function ChatPage() {
 
   // The background effects (glows, light beams, grain, dust) are switched on only after the page has
   // painted and gone idle, so the first frames only draw the content and the page appears smoothly.
+  // On devices that cannot draw them smoothly they are switched off again (see effectsQuality).
   useEffect(() => {
     const root = rootRef.current;
     if (!root) return;
-    return afterFirstPaint(() => {
+    if (prefersLiteEffects()) {
+      enableLiteEffects();
+      return;
+    }
+    let stopWatching = () => {};
+    const cancel = afterFirstPaint(() => {
       root.dataset.fx = 'on';
+      stopWatching = watchFrameRate(() => {
+        enableLiteEffects();
+        delete root.dataset.fx;
+      });
     });
+    return () => {
+      cancel();
+      stopWatching();
+    };
   }, []);
   // Fetch the split-out parts (dialogs, reply formatting) once the page is idle.
   useEffect(() => {

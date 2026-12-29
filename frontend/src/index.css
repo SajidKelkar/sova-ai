@@ -1782,6 +1782,27 @@ html:not(.dark) .auth-pill {
   animation-play-state: paused;
 }
 
+/* ---------- Lite effects ----------
+   On computers that draw the page without graphics acceleration (hardware acceleration switched off,
+   old laptops, virtual machines), live blur and the animated background drop the page to a few frames
+   per second. ChatPage measures the frame rate once and, if it is too low, adds .fx-lite: the
+   background layers stay off (no data-fx="on") and blur is replaced by solid surfaces. */
+html.fx-lite *,
+html.fx-lite *::before,
+html.fx-lite *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+html.fx-lite [aria-modal='true'] > .absolute.inset-0 {
+  background-color: rgb(0 0 0 / 0.78);
+}
+html.fx-lite [aria-modal='true'] > .relative {
+  background-color: #ffffff;
+}
+html.fx-lite.dark [aria-modal='true'] > .relative {
+  background-color: #1c1c1f;
+}
+
 /* "Signing you in" overlay: appears almost at once, so the dialog never looks frozen. */
 .overlay-in {
   animation: overlay-in 120ms ease-out both;
