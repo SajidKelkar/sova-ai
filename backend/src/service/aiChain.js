@@ -73,6 +73,24 @@ const noteFailure = (name, error) => {
     }
 };
 
+// Some OpenAI-style providers (Gemini in particular) accept only one system message, at the start.
+// The prompt has more (instructions, a summary, web results right before the question), so for them
+// all system text is merged into one first message, in order. The conversation itself is unchanged.
+export const withSingleSystemMessage = (messages) => {
+    const system = messages.filter((m) => m.role === "system").map((m) => m.content);
+    const rest = messages.filter((m) => m.role !== "system");
+    return system.length ? [{ role: "system", content: system.join("\n\n") }, ...rest] : rest;
+};
+
+// A short, safe description of a failure (provider and status only: no message text, no keys).
+const describeAttempt = (name, error) => {
+    const kind =
+        error?.statusCode ||
+        { RequestTimeoutError: "timeout", ConnectionError: "connection", EmptyAiResponseError: "empty" }[error?.name] ||
+        "error";
+    return `${name}:${kind}`;
+};
+
 /** For tests: forget which providers are cooling down. */
 export const resetProviderCooldowns = () => cooldownUntil.clear();
 
@@ -92,7 +110,14 @@ export const streamWithFallback = async ({ model, messages, signal, onDelta }) =
         ...configuredFallbackProviders().map((provider) => ({
             name: provider.name,
             run: (firstDataTimeoutMs, forward, firstWordsTimeoutMs) =>
-                streamOpenAiCompatible({ ...provider, messages, signal, onDelta: forward, firstDataTimeoutMs, firstWordsTimeoutMs })
+                streamOpenAiCompatible({
+                    ...provider,
+                    messages: withSingleSystemMessage(messages),
+                    signal,
+                    onDelta: forward,
+                    firstDataTimeoutMs,
+                    firstWordsTimeoutMs
+                })
         }))
     ];
 
@@ -106,6 +131,7 @@ export const streamWithFallback = async ({ model, messages, signal, onDelta }) =
     };
 
     let lastError;
+    const attempts = [];
     for (let index = 0; index < ordered.length; index += 1) {
         const step = ordered[index];
         const isLast = index === ordered.length - 1;
@@ -118,12 +144,13 @@ export const streamWithFallback = async ({ model, messages, signal, onDelta }) =
             return { ...result, provider: step.name };
         } catch (error) {
             lastError = error;
+            attempts.push(describeAttempt(step.name, error));
             noteFailure(step.name, error);
-            if (sentAnything || signal?.aborted) throw error;
+            if (sentAnything || signal?.aborted) throw Object.assign(error, { attempts });
             if (!isLast) {
                 console.warn(`AI provider ${step.name} failed (${error?.statusCode || error?.name || "error"}); trying the next one.`);
             }
         }
     }
-    throw lastError;
+    throw Object.assign(lastError, { attempts });
 };

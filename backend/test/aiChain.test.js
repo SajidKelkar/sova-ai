@@ -9,7 +9,7 @@ process.env.AI_FALLBACK_FIRST_WORDS_MS = "500";
 
 const { default: openRouter } = await import("../src/config/openRouter.js");
 const { streamOpenAiCompatible } = await import("../src/service/openAiCompatible.js");
-const { streamWithFallback, configuredFallbackProviders, resetProviderCooldowns } = await import("../src/service/aiChain.js");
+const { streamWithFallback, configuredFallbackProviders, resetProviderCooldowns, withSingleSystemMessage } = await import("../src/service/aiChain.js");
 const { describeAiError, EmptyAiResponseError } = await import("../src/service/openRouterService.js");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -277,4 +277,40 @@ test("chain: the last provider may think as long as it needs (no words cap)", as
         const result = await withOpenRouter(slowThinker, () => streamWithFallback({ model: "m", messages }));
         assert.equal(result.aiReply, "worth the wait");
     });
+});
+
+test("backup providers get one system message at the start, with all instructions in order", async () => {
+    const prompt = [
+        { role: "system", content: "rules" },
+        { role: "system", content: "summary" },
+        { role: "user", content: "old question" },
+        { role: "assistant", content: "old answer" },
+        { role: "system", content: "web results" },
+        { role: "user", content: "new question" }
+    ];
+    assert.deepEqual(withSingleSystemMessage(prompt), [
+        { role: "system", content: "rules\n\nsummary\n\nweb results" },
+        { role: "user", content: "old question" },
+        { role: "assistant", content: "old answer" },
+        { role: "user", content: "new question" }
+    ]);
+    let received;
+    const groq = await startServer((_req, res, body) => { received = body.messages; sseReply(res, ["ok"]); });
+    try {
+        await withEnv({ GROQ_API_KEY: "q", GEMINI_API_KEY: "" }, () => routeFetch({ [GROQ]: urlOf(groq) }, async () => {
+            await withOpenRouter(openRouterFails(503), () => streamWithFallback({ model: "m", messages: prompt }));
+        }));
+    } finally { close(groq); }
+    assert.equal(received.filter((m) => m.role === "system").length, 1);
+    assert.equal(received[0].role, "system");
+});
+
+test("when every provider fails, the error lists what was tried (names and codes only)", async () => {
+    const groq = await startServer((_req, res) => { res.writeHead(400); res.end("bad request with secret detail"); });
+    try {
+        await withEnv({ GROQ_API_KEY: "q", GEMINI_API_KEY: "" }, () => routeFetch({ [GROQ]: urlOf(groq) }, async () => {
+            const error = await withOpenRouter(openRouterFails(503), () => streamWithFallback({ model: "m", messages })).catch((e) => e);
+            assert.deepEqual(error.attempts, ["openrouter:503", "groq:400"]);
+        }));
+    } finally { close(groq); }
 });

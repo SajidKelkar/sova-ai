@@ -402,7 +402,9 @@ const sendStreamedReply = async (req, res, prepared) => {
             });
         } catch (error) {
             logAiFailure(error);
-            send("error", describeAiError(error));
+            // "tried" lists each provider and how it failed (for example "gemini:400"), to diagnose
+            // problems on the live server. Names and status codes only.
+            send("error", { ...describeAiError(error), tried: error?.attempts });
             return;
         }
 
