@@ -91,7 +91,7 @@ export const lookUpWeather = async ({ question, signal }) => {
             sources: [{ title: "Live weather where you are", url }],
             context: [
                 "The user asked about the weather but did not say which place, so you do not know their city.",
-                `Give them this link, which shows the live weather for wherever they are right now: ${url} (cite it as [1]).`,
+                `Give them this link as a short Markdown link, for example [Live weather near you](${url}): it shows the live weather for wherever they are right now. Do not also print the bare address.`,
                 "Then ask which city they want, so you can give the current conditions and today's forecast. Do not guess a city."
             ].join("\n")
         };
@@ -133,7 +133,7 @@ export const lookUpWeather = async ({ question, signal }) => {
                 day(2, "Day after tomorrow"),
                 `Sunrise ${String(d.sunrise?.[0] || "").slice(11)}, sunset ${String(d.sunset?.[0] || "").slice(11)} (local time).`,
                 `Answer from this data: lead with the current conditions, then what matters for the question (rain, heat, tomorrow...). Keep it short.`,
-                `For the live, always up-to-date forecast, give this link and cite it as [1]: ${link}`
+                `End with this link as a short Markdown link, for example [Live forecast for ${found.name}](${link}). Do not also print the bare address.`
             ].join("\n")
         };
     } catch (error) {
@@ -142,7 +142,7 @@ export const lookUpWeather = async ({ question, signal }) => {
         const link = liveWeatherLink(place);
         return {
             sources: [{ title: `Live weather: ${place}`, url: link }],
-            context: `The weather service is not answering right now. Say you could not fetch the current weather for ${place}, and give this link for the live forecast, cited as [1]: ${link}`
+            context: `The weather service is not answering right now. Say you could not fetch the current weather for ${place}, and give this link as a short Markdown link, for example [Live forecast for ${place}](${link}).`
         };
     }
 };
