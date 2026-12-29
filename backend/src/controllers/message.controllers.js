@@ -2,7 +2,9 @@ import Chat from "../models/chat.model.js";
 import Message from "../models/message.model.js";
 import User from "../models/user.model.js";
 import mongoose from "mongoose";
-import { generateAiResponse, streamAiResponse, describeAiError, STREAM_MAX_MS } from "../service/openRouterService.js";
+import { generateAiResponse, describeAiError, STREAM_MAX_MS } from "../service/openRouterService.js";
+import { streamWithFallback } from "../service/aiChain.js";
+import { buildWebContext, decideSearch, publicSources, runWebSearch } from "../service/webSearch.js";
 import { updateSummaryIfNeeded } from "../service/summaryService.js";
 import { buildMessagesForAI } from "../utils/chatContext.js";
 import { redisClient } from "../config/redis.js";
@@ -72,7 +74,7 @@ export const getMessage = async (req,res) =>{
  */
 const prepareSend = async (req) => {
     const { chatId } = req.params;
-    const { content, model } = req.body || {};
+    const { content, model, webSearch, timeZone } = req.body || {};
     const normalizedContent = typeof content === "string" ? content.trim() : "";
 
     if (!normalizedContent) {
@@ -122,27 +124,39 @@ const prepareSend = async (req) => {
                 await Message.find({ chatId: chat._id, userId: req.user._id })
                     .sort({ createdAt: -1, _id: -1 })
                     .limit(wanted)
-                    .select("role content")
+                    .select("role content sources")
                     .lean()
             ).reverse();
         }
     }
 
-    const messagesForAI = buildMessagesForAI({
+    // The prompt is built later (buildPrompt), once it is known whether web results are added.
+    return {
         chat,
+        isNewChat,
+        modelToUse,
+        content: normalizedContent,
         oldMessages,
-        currentMessage: normalizedContent,
-        preferences: req.user.preferences,
-    });
-
-    return { chat, isNewChat, modelToUse, content: normalizedContent, messagesForAI };
+        forceSearch: webSearch === true,
+        timeZone
+    };
 };
+
+const buildPrompt = (req, prepared, webContext = "") =>
+    buildMessagesForAI({
+        chat: prepared.chat,
+        oldMessages: prepared.oldMessages,
+        currentMessage: prepared.content,
+        preferences: req.user.preferences,
+        webContext,
+        timeZone: prepared.timeZone
+    });
 
 /**
  * Stores the user's message and the reply in one transaction and counts the tokens.
  * Returns the saved messages, the chat's title and the user's new token total.
  */
-const saveExchange = async (req, { chat, isNewChat, modelToUse, content }, { aiReply, usage }) => {
+const saveExchange = async (req, { chat, isNewChat, modelToUse, content }, { aiReply, usage }, sources = []) => {
     const session = await mongoose.startSession();
     let committed;
 
@@ -154,7 +168,14 @@ const saveExchange = async (req, { chat, isNewChat, modelToUse, content }, { aiR
 
             const [userMessage, assistantMessage] = await Message.create([
                 { userId: req.user._id, chatId: chat._id, role: "user", content },
-                { userId: req.user._id, chatId: chat._id, role: "assistant", content: aiReply, usage }
+                {
+                    userId: req.user._id,
+                    chatId: chat._id,
+                    role: "assistant",
+                    content: aiReply,
+                    usage,
+                    ...(sources.length ? { sources } : {})
+                }
             ], { session, ordered: true });
 
             const chatUpdate = {
@@ -257,7 +278,7 @@ const wantsStream = (req) => /\btext\/event-stream\b/.test(req.get("accept") || 
 const sendJsonReply = async (req, res, prepared) => {
     let result;
     try {
-        result = await generateAiResponse({ model: prepared.modelToUse, messages: prepared.messagesForAI });
+        result = await generateAiResponse({ model: prepared.modelToUse, messages: buildPrompt(req, prepared) });
     } catch (error) {
         logAiFailure(error);
         const { status, message } = describeAiError(error);
@@ -271,8 +292,10 @@ const sendJsonReply = async (req, res, prepared) => {
 
 // ---- Streamed reply (Server-Sent Events) ----
 // Events, each a JSON object:
-//   meta  { chatId, isNewChat }   right away
-//   delta { t }                    each new piece of the reply
+//   meta    { chatId, isNewChat }   right away
+//   status  { stage: "searching" }  a web search started (only for messages that need one)
+//   sources { sources: [{title,url}] }  the pages the reply is based on
+//   delta   { t }                    each new piece of the reply
 //   done  { ...replyPayload, stopped }  after the reply was saved
 //   error { status, message }      the reply failed; nothing was saved
 // If the user presses Stop (closes the connection), the part written so far is saved, so the chat
@@ -326,11 +349,29 @@ const sendStreamedReply = async (req, res, prepared) => {
 
         send("meta", { chatId: prepared.chat._id, isNewChat: createdChat, topic: prepared.chat.topic });
 
+        // Web search, only for messages that need current facts (or when the user asked for it).
+        const previous = prepared.oldMessages;
+        const decision = decideSearch(prepared.content, {
+            force: prepared.forceSearch,
+            previousUser: previous.findLast?.((m) => m.role === "user"),
+            previousAssistant: previous.findLast?.((m) => m.role === "assistant")
+        });
+        let sources = [];
+        let webContext = "";
+        if (decision.search) {
+            send("status", { stage: "searching" });
+            const { results, reason } = await runWebSearch({ query: decision.query, userId: req.user._id, signal: stop.signal });
+            if (stop.signal.aborted) return; // Stopped while searching: nothing written, nothing kept.
+            sources = publicSources(results);
+            if (sources.length) send("sources", { sources });
+            webContext = buildWebContext(results, { searched: reason !== "not-configured" || prepared.forceSearch });
+        }
+
         let result;
         try {
-            result = await streamAiResponse({
+            result = await streamWithFallback({
                 model: prepared.modelToUse,
-                messages: prepared.messagesForAI,
+                messages: buildPrompt(req, prepared, webContext),
                 signal: stop.signal,
                 onDelta: (piece) => send("delta", { t: piece })
             });
@@ -345,7 +386,7 @@ const sendStreamedReply = async (req, res, prepared) => {
         }
 
         try {
-            saved = await saveExchange(req, prepared, result);
+            saved = await saveExchange(req, prepared, result, sources);
         } catch (error) {
             console.error("Saving the streamed reply failed:", error);
             send("error", { status: 500, message: "Your reply could not be saved. Please try again." });

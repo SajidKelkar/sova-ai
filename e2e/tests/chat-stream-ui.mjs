@@ -210,6 +210,34 @@ const waitDone = (page) => page.waitForFunction(() => !document.querySelector("[
   await ctx.close();
 }
 
+// 9) Web search: progress, sources, the switch
+{
+  const { ctx, page } = await signedInPage();
+  await send(page, "what is the latest news today");
+  const status = page.getByRole("status", { name: "Sova is thinking" });
+  check("search: the thinking label says Searching the web", await eventually(async () => /Searching the web|Reading \d sources?/.test(await status.innerText().catch(() => "")), 5000));
+  await waitDone(page);
+  const chips = page.locator("[aria-label=Sources] a");
+  check("search: numbered source chips under the reply", (await chips.count()) === 2 && /1\s*news\.example\.com/.test(await chips.first().innerText()), String(await chips.count()));
+  check("search: links open safely in a new tab", (await chips.first().getAttribute("target")) === "_blank" && /noopener/.test(await chips.first().getAttribute("rel")) && /noreferrer/.test(await chips.first().getAttribute("rel")));
+  check("search: the insecure http result is never shown", await page.locator("a[href^='http://']").count() === 0);
+  await page.reload({ waitUntil: "networkidle" });
+  check("search: sources are still there after a refresh", await appears(page.locator("[aria-label=Sources] a").first(), 8000));
+
+  await send(page, "explain recursion simply");
+  await waitDone(page);
+  check("an ordinary question shows no sources", await page.locator("[aria-label=Sources]").count() === 1);
+
+  const toggle = page.getByRole("button", { name: "Search the web" });
+  await toggle.click();
+  check("the Search the web switch turns on", (await toggle.getAttribute("aria-pressed")) === "true");
+  await send(page, "hello there");
+  check("...and turns itself off after sending", (await toggle.getAttribute("aria-pressed")) === "false");
+  await waitDone(page);
+  check("with the switch on, even a greeting gets sources", await page.locator("[aria-label=Sources]").count() === 2);
+  await ctx.close();
+}
+
 check("no page errors", errors.length === 0, errors.join(" | "));
 console.log(results.every(Boolean) ? "ALL CHAT STREAM UI CHECKS PASSED" : "SOME CHAT STREAM UI CHECKS FAILED");
 await b.close();

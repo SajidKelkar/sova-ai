@@ -147,6 +147,54 @@ await call("/api/user/signup", { method: "POST", body: { name: "Stream Tester Tw
   check("a new chat stopped before any text is removed again", removed);
 }
 
+// 8c) Today's date and web search
+{
+  const sys = await stream("/api/message/", { content: "show-system", model: "openrouter/free", timeZone: "Asia/Kolkata" });
+  const year = new Date().getUTCFullYear();
+  check("the model is told today's date in the user's time zone", new RegExp(`Today is .*${year}.*\\(Asia/Kolkata\\)`).test(sys.text), sys.text.slice(0, 120));
+
+  const plain = await stream("/api/message/", { content: "explain recursion simply", model: "openrouter/free" });
+  check("an ordinary question does not search", !plain.events.some((e) => e.ev === "status" || e.ev === "sources") && !/Web results used/.test(plain.text), names(plain));
+
+  const news = await stream("/api/message/", { content: "what's the latest news today", model: "openrouter/free" });
+  const srcEvent = news.events.find((e) => e.ev === "sources")?.data;
+  check("a news question searches: status, sources, then the reply", /^meta,status,sources,delta,done$/.test(names(news)), names(news));
+  check("only https sources are passed on", srcEvent?.sources?.length === 2 && srcEvent.sources.every((s) => s.url.startsWith("https://") && !("snippet" in s)), JSON.stringify(srcEvent));
+  check("the model got the results", /Web results used: 2/.test(news.text), news.text.slice(0, 200));
+  const newsDone = news.events.find((e) => e.ev === "done")?.data;
+  check("the sources are saved with the reply", newsDone?.assistantMessage?.sources?.length === 2);
+  const reloaded = (await call(`/api/message/${newsDone.chatId}`)).json?.msg || [];
+  check("...and come back when the chat is opened again", reloaded[1]?.sources?.[0]?.url === "https://news.example.com/today");
+
+  const forced = await stream("/api/message/", { content: "hello", model: "openrouter/free", webSearch: true });
+  check("'Search the web' searches even for a greeting", forced.events.some((e) => e.ev === "sources"), names(forced));
+
+  const failed = await stream("/api/message/", { content: "latest searchdown news", model: "openrouter/free" });
+  check("a failed search still answers (without sources)", /^meta,status,delta,done$/.test(names(failed)) && !/Web results used/.test(failed.text), names(failed));
+
+  const t0 = Date.now();
+  const slowSearch = await stream("/api/message/", { content: "latest searchstall news", model: "openrouter/free" });
+  check("a slow search is given up after about 4 s, and the reply still comes", names(slowSearch) === "meta,status,delta,done" && Date.now() - t0 < 9000, `${Date.now() - t0}ms`);
+
+  // Stop while searching saves nothing (and removes the new chat).
+  const controller = new AbortController();
+  const res = await fetch(`${API}/api/message/`, { method: "POST", headers: headers({ accept: "text/event-stream" }), body: JSON.stringify({ content: "latest searchstall stopped", model: "openrouter/free" }), signal: controller.signal });
+  const reader = res.body.getReader();
+  await reader.read();
+  await sleep(500);
+  controller.abort();
+  let gone = false;
+  for (let i = 0; i < 40 && !gone; i += 1) {
+    gone = !((await call("/api/chat/getRecentChats")).json?.chats || []).some((c) => c.topic === "latest searchstall stopped");
+    if (!gone) await sleep(250);
+  }
+  check("Stop while searching keeps nothing", gone);
+}
+
+// A fresh account again: the searches above used this one's messages per minute.
+cookie = "";
+await call("/api/user/signup", { method: "POST", body: { name: "Stream Tester Three", email: `stream3${Date.now()}@test.com`, password: "Str0ng!Passw0rd" } });
+
 // 9) Pages that do not ask for a stream still get the full JSON reply
 const json = await call("/api/message/", { method: "POST", body: { content: "Plain JSON please", model: "openrouter/free" } });
 check("JSON replies still work (status 201)", json.status === 201 && typeof json.json?.reply === "string" && json.json?.assistantMessage?.content === json.json?.reply && json.json?.topic === "Plain JSON please", `${json.status}`);

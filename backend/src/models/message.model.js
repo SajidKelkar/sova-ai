@@ -24,6 +24,17 @@ const messageSchema = new mongoose.Schema({
     type: Number,
     default: 0
   },
+  // Web pages a reply was based on (title and https link), shown under the reply.
+  sources: {
+    type: [
+      {
+        _id: false,
+        title: { type: String, maxlength: 200 },
+        url: { type: String, maxlength: 2048 }
+      }
+    ],
+    default: undefined
+  },
 
   usage: {
     promptTokens: {

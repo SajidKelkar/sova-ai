@@ -20,14 +20,19 @@ function useElapsedSeconds() {
  * a shimmering label and a soft wave of dots. The label changes if the model is slow, so the
  * screen never looks frozen.
  */
-export function ThinkingIndicator() {
+export function ThinkingIndicator({ searching = false, sourceCount = 0 }: { searching?: boolean; sourceCount?: number }) {
   const seconds = useElapsedSeconds();
+  // While searching the web, the label says what is happening; after that it reads as usual.
   const label =
-    seconds >= 25
-      ? 'Taking longer than usual, hang tight'
-      : seconds >= 10
-        ? 'Still thinking'
-        : 'Thinking';
+    sourceCount > 0
+      ? `Reading ${sourceCount} ${sourceCount === 1 ? 'source' : 'sources'}`
+      : searching
+        ? 'Searching the web'
+        : seconds >= 25
+          ? 'Taking longer than usual, hang tight'
+          : seconds >= 10
+            ? 'Still thinking'
+            : 'Thinking';
 
   return (
     <div className="thinking flex h-7 items-center gap-2.5" role="status" aria-label="Sova is thinking">

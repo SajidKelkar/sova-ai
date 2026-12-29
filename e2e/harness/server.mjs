@@ -24,6 +24,12 @@ process.env.REDIS_URL ||= "redis://unused";
 process.env.NODE_ENV = "development";
 process.env.FRONTEND_URL = "http://localhost:5173";
 process.env.PORT = "3000";
+// Web search: a stand-in (below) unless a real Tavily key is given. Budgets are high so test runs
+// never hit them; the budget logic itself is covered by the backend unit tests.
+const useRealSearch = !!process.env.TAVILY_API_KEY?.trim();
+process.env.TAVILY_API_KEY ||= "mock";
+process.env.SEARCH_DAILY_LIMIT ||= "100000";
+process.env.SEARCH_USER_DAILY_LIMIT ||= "100000";
 
 const dbPath = path.join(os.tmpdir(), "sova-e2e", "mongo-data");
 fs.mkdirSync(dbPath, { recursive: true });
@@ -80,12 +86,14 @@ if (!useRealAi) {
         // A greeting gets a short answer, like a real model would give.
         if (/^(hi|hello|hey)\b[\s!.]*$/i.test(last.trim())) return "Hi! How can I help you today?";
         const history = chatRequest.messages.filter((m) => m.role !== "system").length;
+        const web = chatRequest.messages.find((m) => m.role === "system" && m.content.includes("<web_results>"));
+        const webLine = web ? `Web results used: ${(web.content.match(/^\[\d+\] /gm) || []).length} [1]\n\n` : "";
         const longPart = /longreply/i.test(last)
             ? Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1}: this is a long streamed answer used to test scrolling and the Stop button.`).join("\n\n") + "\n\n"
             : "";
         return (
             `**Mock reply** (no real AI key set). You said:\n\n> ${last.slice(0, 200)}\n\n` +
-            `Messages in context: ${history}\n\n` + longPart +
+            `Messages in context: ${history}\n\n` + webLine + longPart +
             "```js\nfunction greet(name) {\n  return `Hello, ${name}!`;\n}\n```\n\n" +
             "| Feature | Status |\n|---|---|\n| Markdown | ok |\n| Code | ok |\n\n" +
             "Tip: type a message containing `fail` to test the error path, or `slow` for an 8-second reply."
@@ -117,7 +125,24 @@ if (!useRealAi) {
     };
 }
 
-// ---- Google sign-in stand-in (tests only): "test-google|<sub>|<email>|<verified>|<name>" ----
+// ---- web search stand-in (only when no real Tavily key is given) ----
+// "searchdown" in the question makes the search fail; "searchstall" makes it slower than the limit.
+if (!useRealSearch) {
+    const { searchProvider } = await load("src/service/webSearch.js");
+    searchProvider.search = async (query, { signal }) => {
+        const delay = /searchstall/i.test(query) ? 10000 : 300;
+        await new Promise((resolve, reject) => {
+            const t = setTimeout(resolve, delay);
+            signal?.addEventListener("abort", () => { clearTimeout(t); reject(new Error("aborted")); }, { once: true });
+        });
+        if (/searchdown/i.test(query)) throw new Error("mock search outage");
+        return [
+            { title: "Mock News: today's headlines", url: "https://news.example.com/today", content: `Mock result about: ${query}` },
+            { title: "Mock Encyclopedia", url: "https://wiki.example.org/topic", content: "Background facts for the test." },
+            { title: "Insecure link (dropped)", url: "http://insecure.example.com", content: "should never be shown" },
+        ];
+    };
+}// ---- Google sign-in stand-in (tests only): "test-google|<sub>|<email>|<verified>|<name>" ----
 {
     const { googleVerifier, identityFromPayload, GOOGLE_CLIENT_ID } = await load("src/utils/googleAuth.js");
     const realVerify = googleVerifier.verify.bind(googleVerifier);

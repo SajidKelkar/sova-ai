@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowUp, Mic, Square } from 'lucide-react';
+import { ArrowUp, Globe, Mic, Square } from 'lucide-react';
 import { useToast } from '@/context/ToastContext';
 import { IS_TOUCH_DEVICE } from '@/lib/platform';
 import { readDraft, writeDraft } from '@/lib/drafts';
@@ -44,7 +44,7 @@ export interface ComposerSeed {
 }
 
 interface MessageInputProps {
-  onSend: (content: string) => void;
+  onSend: (content: string, options?: { webSearch?: boolean }) => void;
   /** Stops the reply that is being written. */
   onStop?: () => void;
   /** Sending is not possible right now (for example while the session is being checked). */
@@ -112,6 +112,9 @@ export function MessageInput({
     setText(readDraft(draftKey));
   }
   const [listening, setListening] = useState(false);
+  // "Search the web" for the next message. Switches itself off after sending, so web searches
+  // (a limited free allowance) are only used when the user means to.
+  const [webSearch, setWebSearch] = useState(false);
   // True when the text is long or has several lines. The voice button then sits above the send
   // button instead of beside it, which gives the text area the full width.
   const [stacked, setStacked] = useState(false);
@@ -273,7 +276,8 @@ export function MessageInput({
     // Clear the saved draft right away. When the first message is sent, this box is replaced by a
     // new one at the bottom of the chat, and that new box must not bring the sent text back.
     writeDraft(draftKey, '');
-    onSend(trimmed);
+    onSend(trimmed, webSearch ? { webSearch: true } : undefined);
+    setWebSearch(false);
     setText('');
   };
 
@@ -323,6 +327,21 @@ export function MessageInput({
           <div
             className={`mb-0.5 flex flex-shrink-0 gap-1.5 ${stacked ? 'flex-col items-center' : 'items-center'}`}
           >
+          <button
+            type="button"
+            onClick={() => setWebSearch((on) => !on)}
+            className={`press relative flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full transition-colors duration-150 ${
+              webSearch
+                ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
+                : 'text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-white/[0.08] dark:hover:text-gray-200'
+            }`}
+            aria-label="Search the web"
+            aria-pressed={webSearch}
+            title={webSearch ? 'Web search on for this message' : 'Search the web'}
+          >
+            <Globe className="h-[18px] w-[18px]" />
+          </button>
+
           {SpeechRecognitionImpl && (
             <button
               type="button"

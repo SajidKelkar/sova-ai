@@ -24,6 +24,35 @@ export interface NormalizedMessage {
   streaming?: boolean;
   /** The user pressed Stop; the reply holds what was written until then. */
   stopped?: boolean;
+  /** Web pages the reply is based on. */
+  sources?: MessageSource[];
+  /** While waiting for the first words: Sova is searching the web. */
+  searching?: boolean;
+}
+
+export interface MessageSource {
+  title: string;
+  url: string;
+}
+
+// Only well-formed https links are ever shown (the server sends nothing else, but data is checked
+// where it is used).
+function readSources(value: unknown): MessageSource[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const sources: MessageSource[] = [];
+  for (const item of value.slice(0, 8)) {
+    if (!item || typeof item !== 'object') continue;
+    const { title, url } = item as Record<string, unknown>;
+    if (typeof url !== 'string') continue;
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'https:') continue;
+      sources.push({ title: typeof title === 'string' && title.trim() ? title.trim().slice(0, 160) : parsed.hostname, url: parsed.toString() });
+    } catch {
+      // Not a valid link: left out.
+    }
+  }
+  return sources.length ? sources : undefined;
 }
 
 function normalizeRole(
@@ -92,6 +121,7 @@ function normalizeMessage(
     createdAt:
       raw.createdAt ||
       raw.timestamp,
+    sources: readSources(raw.sources),
   };
 }
 
@@ -170,11 +200,17 @@ export interface StreamReplyOptions {
   chatId: string | null;
   content: string;
   model?: string;
+  /** The user switched on "Search the web" for this message. */
+  webSearch?: boolean;
   signal: AbortSignal;
   /** The chat the reply belongs to, as soon as the server has it (a new chat is saved right away). */
   onChatId?: (info: { chatId: string; isNewChat: boolean; topic?: string }) => void;
   /** Each new piece of the reply text. */
   onDelta: (text: string) => void;
+  /** Sova started a web search for this message. */
+  onSearching?: () => void;
+  /** The web pages the reply will be based on. */
+  onSources?: (sources: MessageSource[]) => void;
 }
 
 export type StreamReplyResult =
@@ -227,9 +263,12 @@ function readFinishedReply(data: unknown, content: string): Exclude<StreamReplyR
  * a message that can be shown to the user; nothing is saved for a failed reply.
  */
 export async function streamReply(options: StreamReplyOptions): Promise<StreamReplyResult> {
-  const { chatId, content, model = DEFAULT_MODEL, signal, onChatId, onDelta } = options;
+  const { chatId, content, model = DEFAULT_MODEL, webSearch = false, signal, onChatId, onDelta, onSearching, onSources } = options;
   const path = chatId ? `/api/message/${chatId}` : '/api/message/';
-  const body = chatId ? { content } : { content, model };
+  // The time zone lets Sova tell the model today's date and time where the user is.
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const extra = { webSearch, timeZone };
+  const body = chatId ? { content, ...extra } : { content, model, ...extra };
 
   for (let attempt = 0; ; attempt += 1) {
     // Filled in by the events below.
@@ -248,6 +287,11 @@ export async function streamReply(options: StreamReplyOptions): Promise<StreamRe
         });
       } else if (event === 'delta' && typeof obj.t === 'string') {
         onDelta(obj.t);
+      } else if (event === 'status' && obj.stage === 'searching') {
+        onSearching?.();
+      } else if (event === 'sources') {
+        const sources = readSources(obj.sources);
+        if (sources) onSources?.(sources);
       } else if (event === 'done') {
         outcome.finished = readFinishedReply(data, content);
       } else if (event === 'error') {

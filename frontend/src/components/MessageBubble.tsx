@@ -2,7 +2,7 @@ import { Check, Copy, Pencil, Square, Volume2 } from 'lucide-react';
 import { Suspense, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { LazyMarkdownRenderer } from '@/lib/lazyParts';
 import { ThinkingIndicator } from './LoadingIndicator';
-import type { NormalizedMessage } from '@/api/message';
+import type { MessageSource, NormalizedMessage } from '@/api/message';
 import { BrandMark } from './BrandMark';
 
 interface MessageBubbleProps {
@@ -52,6 +52,32 @@ function ActionButton({
     <button type="button" onClick={onClick} className="msg-action" aria-label={label} title={label} aria-pressed={pressed}>
       {children}
     </button>
+  );
+}
+
+// The web pages a reply is based on, numbered like the [1], [2] citations in the text. Only the site
+// name is shown (no favicons, so no request goes to those sites until the user clicks).
+function SourceList({ sources }: { sources: MessageSource[] }) {
+  return (
+    <div className="sources mt-3" aria-label="Sources">
+      {sources.map((source, index) => {
+        const host = new URL(source.url).hostname.replace(/^www\./, '');
+        return (
+          <a
+            key={source.url}
+            href={source.url}
+            target="_blank"
+            rel="noopener noreferrer nofollow"
+            referrerPolicy="no-referrer"
+            className="source-chip"
+            title={source.title}
+          >
+            <span className="source-index">{index + 1}</span>
+            <span className="truncate">{host}</span>
+          </a>
+        );
+      })}
+    </div>
   );
 }
 
@@ -164,7 +190,7 @@ export const MessageBubble = memo(function MessageBubble({
 
         <div className="min-w-0 flex-1 pt-[3px]">
           {isWaitingForFirstWords ? (
-            <ThinkingIndicator />
+            <ThinkingIndicator searching={Boolean(message.searching)} sourceCount={message.sources?.length ?? 0} />
           ) : (
             <>
               <div
@@ -175,6 +201,8 @@ export const MessageBubble = memo(function MessageBubble({
                   <LazyMarkdownRenderer content={message.content} highlight={!isStreaming} />
                 </Suspense>
               </div>
+
+              {message.sources && message.sources.length > 0 && <SourceList sources={message.sources} />}
 
               {!isStreaming && message.content && (
                 <div className={`msg-actions mt-2 flex items-center gap-0.5 ${isLast ? '' : 'msg-actions-hover'}`}>

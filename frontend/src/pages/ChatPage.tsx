@@ -552,7 +552,7 @@ export function ChatPage() {
     }
   }, [handleAuthError, showToast]);
   const handleSend = useCallback(
-    async (content: string) => {
+    async (content: string, options?: { webSearch?: boolean }) => {
       if (!content.trim()) return;
 
       if (!isAuthenticated) {
@@ -613,7 +613,10 @@ export function ChatPage() {
         const result = await streamReply({
           chatId: requestChatId,
           content,
+          webSearch: options?.webSearch === true,
           signal: live.controller.signal,
+          onSearching: () => updateReply({ searching: true }),
+          onSources: (sources) => updateReply({ sources }),
           onChatId: ({ chatId, isNewChat, topic }) => {
             live.chatId = chatId;
             if (!isNewChat) return;
@@ -670,7 +673,7 @@ export function ChatPage() {
               message.id === userMsg.id
                 ? { ...result.userMessage, id: userMsg.id }
                 : message.id === replyId
-                  ? { ...result.assistantMessage, id: replyId }
+                  ? { ...result.assistantMessage, id: replyId, sources: result.assistantMessage.sources ?? live.reply.sources }
                   : message,
             ),
           );
