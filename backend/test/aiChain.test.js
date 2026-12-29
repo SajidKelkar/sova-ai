@@ -343,3 +343,15 @@ test("Gemini answers first when it has a key; AI_PROVIDER_ORDER can change that"
         }));
     } finally { close(gemini); }
 });
+
+test("client: the last chunk is kept even without a final newline", async () => {
+    const server = await startServer((_req, res) => {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Hello " } }] })}\n\n`);
+        res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: "world" } }] })}`); // no newline
+    });
+    try {
+        const result = await streamOpenAiCompatible({ url: urlOf(server), apiKey: "k", model: "m", messages, firstDataTimeoutMs: 1000 });
+        assert.equal(result.aiReply, "Hello world");
+    } finally { close(server); }
+});

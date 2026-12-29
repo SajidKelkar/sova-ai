@@ -90,44 +90,51 @@ export const streamOpenAiCompatible = async ({
         let buffer = "";
         let finished = false;
 
+        // Server-Sent Events: one "data: ..." line per chunk. Returns true at the end marker.
+        const handleLine = (rawLine) => {
+            const line = rawLine.trim();
+            if (!line.startsWith("data:")) return false;
+            const data = line.slice(5).trim();
+            if (data === "[DONE]") return true;
+            let chunk;
+            try {
+                chunk = JSON.parse(data);
+            } catch {
+                return false; // A partial or malformed chunk is skipped, not fatal.
+            }
+            if (chunk?.error) {
+                throw Object.assign(new Error(chunk.error.message || "AI stream error"), {
+                    statusCode: Number(chunk.error.code) || 502
+                });
+            }
+            if (typeof chunk?.model === "string" && chunk.model) responseModel = chunk.model;
+            if (chunk?.usage) usage = chunk.usage;
+            const piece = chunk?.choices?.[0]?.delta?.content;
+            if (typeof piece === "string" && piece.length > 0) {
+                text += piece;
+                onDelta?.(piece);
+                clearTimeout(wordsTimer);
+                wordsTimer = 0;
+            }
+            return false;
+        };
+
         while (!finished) {
             const { value, done } = await reader.read();
-            if (done) break;
+            if (done) {
+                // A provider may close the stream without a final newline: read that last line too.
+                if (buffer) handleLine(buffer + decoder.decode());
+                break;
+            }
             clearTimeout(idleTimer);
             idleTimer = setTimeout(timeOut, STREAM_IDLE_TIMEOUT_MS);
             buffer += decoder.decode(value, { stream: true });
 
-            // Server-Sent Events: one "data: ..." line per chunk, events separated by blank lines.
             let newline;
-            while ((newline = buffer.indexOf("\n")) !== -1) {
-                const line = buffer.slice(0, newline).trim();
+            while (!finished && (newline = buffer.indexOf("\n")) !== -1) {
+                const line = buffer.slice(0, newline);
                 buffer = buffer.slice(newline + 1);
-                if (!line.startsWith("data:")) continue;
-                const data = line.slice(5).trim();
-                if (data === "[DONE]") {
-                    finished = true;
-                    break;
-                }
-                let chunk;
-                try {
-                    chunk = JSON.parse(data);
-                } catch {
-                    continue; // A partial or malformed chunk is skipped, not fatal.
-                }
-                if (chunk?.error) {
-                    throw Object.assign(new Error(chunk.error.message || "AI stream error"), {
-                        statusCode: Number(chunk.error.code) || 502
-                    });
-                }
-                if (typeof chunk?.model === "string" && chunk.model) responseModel = chunk.model;
-                if (chunk?.usage) usage = chunk.usage;
-                const piece = chunk?.choices?.[0]?.delta?.content;
-                if (typeof piece === "string" && piece.length > 0) {
-                    text += piece;
-                    onDelta?.(piece);
-                    clearTimeout(wordsTimer);
-                    wordsTimer = 0;
-                }
+                finished = handleLine(line);
             }
         }
     } catch (error) {

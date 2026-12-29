@@ -188,7 +188,13 @@ export function ChatPage() {
       try {
         const recent = await getRecentChats();
         if (requestRevision === chatsLoadRevision.current) {
-          setChats(recent);
+          // A new chat whose first reply is still being written may not be in the server's list yet
+          // (it is saved while the reply streams): keep it at the top instead of dropping it.
+          setChats((prev) => {
+            const listed = new Set(recent.map((chat) => chat.id));
+            const stillLive = prev.filter((chat) => !listed.has(chat.id) && findLiveReply(liveReplies.current, chat.id));
+            return [...stillLive, ...recent];
+          });
         }
         return recent;
       } catch (err) {
@@ -212,7 +218,10 @@ export function ChatPage() {
   const showChatMessages = useCallback(
     (chatId: string, msgs: NormalizedMessage[]) => {
       const live = findLiveReply(liveReplies.current, chatId);
-      if (live) {
+      // Saved just now (before the browser heard it was done): the stored copy already has it.
+      const alreadySaved =
+        live && msgs.length >= 2 && msgs[msgs.length - 2].role === 'user' && msgs[msgs.length - 2].content === live.userMsg.content;
+      if (live && !alreadySaved) {
         live.ownerView = activeViewRevision.current;
         setMessages([...msgs, live.userMsg, live.reply]);
         syncLiveReplies();
@@ -229,7 +238,10 @@ export function ChatPage() {
     if (running) return running;
     const request = getMessages(chatId)
       .then((msgs) => {
-        messageCache.current.set(chatId, msgs);
+        // A request that started before the latest reply was saved returns fewer messages than the
+        // copy updated meanwhile; the newer copy is kept (messages are never removed from a chat).
+        const cached = messageCache.current.get(chatId);
+        if (!cached || cached.length <= msgs.length) messageCache.current.set(chatId, msgs);
         return msgs;
       })
       .finally(() => messageRequests.current.delete(chatId));
@@ -279,6 +291,11 @@ export function ChatPage() {
         }
         if (isAuthError(err)) {
           handleAuthError(err);
+          return;
+        }
+        if (err instanceof ApiError && err.status === 404 && findLiveReply(liveReplies.current, chatId)) {
+          // Opened in the moment before the new chat was saved: show its live reply.
+          showChatMessages(chatId, []);
           return;
         }
         if (err instanceof ApiError && (err.status === 404 || err.status === 400)) {
@@ -555,6 +572,10 @@ export function ChatPage() {
     if (!deleteChatId) return;
     setDeletingChat(true);
     try {
+      // A reply still being written in this chat is stopped first, so it does not keep running.
+      liveReplies.current.forEach((live) => {
+        if (live.chatId === deleteChatId) live.controller.abort();
+      });
       await apiDeleteChat(deleteChatId);
       writeDraft(deleteChatId, '');
       messageCache.current.delete(deleteChatId);
@@ -753,6 +774,22 @@ export function ChatPage() {
           setAuthModal('login');
           return;
         }
+        // The connection broke after words arrived: the server treats that like Stop and keeps what was
+        // written (or the whole reply, if it finished just before). Show it as stopped and re-read the
+        // chat, so the screen matches what is saved instead of offering to send the message twice.
+        const partial = smooth.received();
+        if (err instanceof ApiError && err.status === 0 && partial.trim()) {
+          live.saved = true;
+          updateReply({ content: partial, streaming: false, stopped: true });
+          showToast('The connection was interrupted. The reply so far was saved.', 'error');
+          const chatId = live.chatId;
+          window.setTimeout(() => {
+            if (!wasAuthenticated.current) return;
+            loadChats(false);
+            if (chatId && activeChatRef.current === chatId) loadMessages(chatId);
+          }, 1200);
+          return;
+        }
         // A failed reply is never saved (and a new chat is removed again).
         undoNewChat();
         if (isShown()) {
@@ -766,7 +803,7 @@ export function ChatPage() {
         syncLiveReplies();
       }
     },
-    [isAuthenticated, loadChats, loadMessages, handleAuthError, seedComposer, refreshUser, syncLiveReplies],
+    [isAuthenticated, loadChats, loadMessages, handleAuthError, seedComposer, refreshUser, syncLiveReplies, showToast],
   );
 
   // Stop button: ends the reply on the current screen, keeping what was written.

@@ -1,6 +1,4 @@
 import { useEffect, useState } from 'react';
-import { Loader2 } from 'lucide-react';
-import { BrandMark } from './BrandMark';
 
 // Free AI models can be slow. Tell the user the reply is still coming instead of leaving
 // three dots on screen that look frozen.
@@ -44,37 +42,6 @@ export function ThinkingIndicator({ searching = false, sourceCount = 0 }: { sear
         <span />
         <span />
       </span>
-    </div>
-  );
-}
-
-export function FullPageLoader({
-  label = 'Loading…',
-}: {
-  label?: string;
-}) {
-  return (
-    <div className="flex min-h-screen items-center justify-center bg-white dark:bg-[#111113]">
-      <div className="flex flex-col items-center gap-3">
-        <div className="relative">
-          <div className="absolute -inset-2 rounded-2xl bg-primary-500/10 blur-lg" />
-          <div className="relative h-12 w-12 overflow-hidden rounded-2xl border border-white/80 bg-white shadow-[0_8px_25px_rgba(0,0,0,0.10)] dark:border-white/[0.08] dark:bg-white/[0.04]">
-            <BrandMark className="h-full w-full" />
-          </div>
-        </div>
-        <p className="text-sm text-gray-500 dark:text-gray-400">
-          {label}
-        </p>
-      </div>
-    </div>
-  );
-}
-
-export function InlineLoader({ label }: { label?: string }) {
-  return (
-    <div className="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400">
-      <Loader2 className="h-4 w-4 animate-spin" />
-      {label && <span>{label}</span>}
     </div>
   );
 }

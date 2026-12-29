@@ -94,7 +94,7 @@ html[data-text-size='large'] .user-message {
     @apply flex h-9 w-9 items-center justify-center rounded-xl text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-white/[0.08] dark:hover:text-gray-100;
   }
 
-  /* The welcome screen has its own cursor spotlight (see .spotlight), so no static background. */
+  /* The welcome screen shows the app's own background, so no static one of its own. */
   .welcome-scene {
     background: transparent;
   }
@@ -139,78 +139,6 @@ html[data-text-size='large'] .user-message {
     }
   }
 
-  /* A soft grey halo that slowly breathes behind the logo. */
-  .brand-aura {
-    position: absolute;
-    inset: -46px;
-    z-index: 0;
-    border-radius: 9999px;
-    background: radial-gradient(circle, rgb(var(--brand-1) / 0.2) 0%, transparent 66%);
-    filter: blur(14px);
-    animation: aura-breathe 5.5s ease-in-out infinite;
-  }
-
-  @keyframes aura-breathe {
-    0%,
-    100% {
-      transform: scale(0.92);
-      opacity: 0.6;
-    }
-    50% {
-      transform: scale(1.12);
-      opacity: 1;
-    }
-  }
-
-  .thinking-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 9999px;
-    background: #a1a1aa;
-    animation: thinking-dot 1.05s ease-in-out infinite;
-  }
-
-  .dark .thinking-dot {
-    background: #a1a1aa;
-  }
-
-  @keyframes thinking-dot {
-    0%,
-    60%,
-    100% {
-      opacity: 0.4;
-      transform: translateY(0);
-    }
-
-    30% {
-      opacity: 1;
-      transform: translateY(-3px);
-    }
-  }
-
-  @keyframes message-enter {
-    from {
-      opacity: 0;
-      transform: translateY(5px);
-    }
-
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-
-    .typing-caret {
-      display: inline-block;
-      width: 2px;
-      height: 1em;
-      margin-left: 2px;
-      vertical-align: -0.12em;
-      border-radius: 1px;
-      background: currentColor;
-      animation: typing-caret-blink 900ms steps(2, start) infinite;
-    }
-
   /* While a reply is written, the caret sits right after the last word (end of the last paragraph,
      list item or heading) instead of on a line of its own. */
   .is-streaming .markdown-body > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
@@ -237,14 +165,6 @@ html[data-text-size='large'] .user-message {
       0 12px 32px rgba(0, 0, 0, 0.2),
       0 2px 6px rgba(0, 0, 0, 0.12);
   }
-
-  @media (prefers-reduced-motion: reduce) {
-    .thinking-dot {
-      animation: none;
-      opacity: 0.7;
-    }
-  }
-
 }
 
 /* ---------- Reply typography ----------
@@ -514,9 +434,6 @@ button:not(:disabled):focus-visible {
     transition-duration: 0.01ms !important;
   }
 
-  .typing-caret {
-    animation: none;
-  }
 }
 
 
@@ -544,36 +461,6 @@ button:not(:disabled):focus-visible {
   background-clip: text;
   color: transparent;
 }
-
-/* Soft grey glow at the top of the main panel; gives the theme depth. */
-.app-ambient {
-  background-image: radial-gradient(60% 38% at 50% -6%, rgb(var(--brand-1) / 0.06), transparent 72%);
-}
-.dark .app-ambient {
-  background-image: radial-gradient(60% 38% at 50% -6%, rgb(var(--brand-1) / 0.08), transparent 72%);
-}
-
-/* A soft light that follows the pointer (position set by script through --mx and --my). */
-.spotlight {
-  position: relative;
-}
-.spotlight::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  background: radial-gradient(
-    440px circle at var(--mx, 50%) var(--my, 28%),
-    rgb(var(--brand-1) / 0.07),
-    transparent 65%
-  );
-}
-.spotlight > * {
-  position: relative;
-  z-index: 1;
-}
-
 
 /* Round send button: black on light, white on dark. */
 .send-button {
@@ -652,10 +539,6 @@ button:not(:disabled):focus-visible {
   }
 }
 
-.thinking-dot,
-.dark .thinking-dot {
-  background: rgb(var(--brand-2));
-}
 ::selection {
   background: rgb(var(--brand-1) / 0.22);
 }
@@ -686,9 +569,6 @@ html.theme-switching *::after {
 }
 .float-slow {
   animation: float 6s ease-in-out infinite;
-}
-.float-slower {
-  animation: float 8.5s ease-in-out infinite reverse;
 }
 
 /* Light sweeping across text while the assistant is thinking. */
@@ -760,7 +640,6 @@ html.theme-switching *::after {
 
 @media (prefers-reduced-motion: reduce) {
   .float-slow,
-  .float-slower,
   .shimmer-text,
   .skeleton::after {
     animation: none;
@@ -1243,9 +1122,6 @@ html.theme-switching *::after {
   .panel-in {
     animation: panel-in 420ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
   }
-  .panel-in-late {
-    animation-delay: 60ms;
-  }
 }
 
 /* New messages blur into focus. */
@@ -1262,8 +1138,6 @@ html.theme-switching *::after {
 
 @media (prefers-reduced-motion: reduce) {
   .atmosphere .orb,
-  .edge-glow,
-  .edge-glow-soft,
   .gradient-text,
   .panel-in,
   .dialog-in {
@@ -2009,4 +1883,64 @@ html.fx-lite.dark [aria-modal='true'] > .relative {
   vertical-align: 0.12em;
   text-decoration: none;
   @apply bg-black/[0.07] text-gray-700 transition-colors duration-150 hover:bg-gray-900 hover:text-white dark:bg-white/[0.1] dark:text-gray-200 dark:hover:bg-white dark:hover:text-gray-900;
+}
+
+/* ---------- Settings on phones ----------
+   A list of sections (like a phone's settings app); a section slides in with a back button. */
+.settings-icon-btn {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  @apply text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800 dark:text-gray-400 dark:hover:bg-white/[0.08] dark:hover:text-gray-100;
+}
+.settings-phone-bar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  min-height: 56px;
+  padding: max(8px, env(safe-area-inset-top)) 10px 8px 16px;
+  @apply border-b border-gray-100 dark:border-white/[0.07];
+}
+.settings-phone-group {
+  overflow: hidden;
+  border-radius: 16px;
+  @apply border border-gray-200/80 bg-white dark:border-white/[0.07] dark:bg-white/[0.025];
+}
+.settings-phone-row {
+  display: flex;
+  width: 100%;
+  min-height: 62px;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  @apply border-b border-gray-100 transition-colors last:border-b-0 active:bg-black/[0.04] dark:border-white/[0.06] dark:active:bg-white/[0.06];
+}
+.settings-phone-icon {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  @apply bg-black/[0.05] text-gray-700 dark:bg-white/[0.08] dark:text-gray-200;
+}
+.settings-slide-in {
+  animation: settings-slide-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes settings-slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings-slide-in {
+    animation: none;
+  }
 }

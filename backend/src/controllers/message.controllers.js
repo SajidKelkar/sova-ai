@@ -17,7 +17,9 @@ const MAX_HISTORY_MESSAGES = 60;
 const MAX_CONTENT_CHARS = 20000;
 // Longer than the slowest possible reply (a full stream plus saving it), so the lock never expires
 // while a reply is still being written, but a crashed request cannot block a chat for long.
-const SEND_LOCK_SECONDS = Math.ceil(STREAM_MAX_MS / 1000) + 60;
+// The worst case: a web search, three providers that each give up after their start limit, then the
+// last one writing for the full STREAM_MAX_MS, plus saving.
+const SEND_LOCK_SECONDS = Math.ceil((STREAM_MAX_MS + 4 * 20_000 + 10_000) / 1000) + 60;
 // A comment line sent while the model is thinking, so proxies do not close a quiet connection.
 const STREAM_PING_MS = 15_000;
 

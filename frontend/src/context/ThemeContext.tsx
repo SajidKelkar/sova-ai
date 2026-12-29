@@ -3,13 +3,7 @@ import { flushSync } from 'react-dom';
 
 type Theme = 'light' | 'dark';
 
-export type TextSize = 'small' | 'medium' | 'large';
-
-export const TEXT_SIZES: { id: TextSize; label: string }[] = [
-  { id: 'small', label: 'Small' },
-  { id: 'medium', label: 'Medium' },
-  { id: 'large', label: 'Large' },
-];
+import { TEXT_SIZES, type TextSize } from '@/lib/textSize';
 
 interface ThemeContextValue {
   theme: Theme;
