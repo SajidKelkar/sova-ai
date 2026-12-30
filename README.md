@@ -7,6 +7,10 @@
 
 **Live:** [sova-ai-assistant.vercel.app](https://sova-ai-assistant.vercel.app/) · [Privacy Policy](https://sova-ai-assistant.vercel.app/privacy)
 
+![Sova answering a live weather question with a source, reading an attached image, and writing a structured quiz](docs/demo.gif)
+
+*Recorded on the live site: live weather with its source, an attached image read by Gemini, and a well-structured answer.*
+
 Built with React, TypeScript, Node.js, Express, MongoDB, Redis, OpenRouter, Gemini, Groq, Cloudflare Workers AI, Tavily and Open-Meteo.
 
 ---
