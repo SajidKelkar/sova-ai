@@ -1,7 +1,8 @@
 // Live weather for weather questions ("weather in Pune", "will it rain tomorrow in Delhi?").
 // A web search returns articles about weather, not the weather itself, so these questions use a
 // real weather service instead: Open-Meteo (free, no key; free use is for non-commercial projects,
-// see https://open-meteo.com/en/terms - a paid plan exists for commercial use).
+// see https://open-meteo.com/en/terms - a paid plan exists for commercial use). If Open-Meteo
+// refuses or does not answer, wttr.in (also free, no key) is asked. Reports are reused for 10 minutes.
 //
 // The answer gives the model real numbers, plus a link the user can open for the live forecast.
 // Without a place ("weather in my city"), the model gets a link that shows the weather where the
@@ -9,6 +10,8 @@
 
 const GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search";
 const FORECAST_URL = "https://api.open-meteo.com/v1/forecast";
+// Second free service, asked only when Open-Meteo fails.
+const WTTR_URL = "https://wttr.in";
 const TIMEOUT_MS = 4000;
 
 const WEATHER_WORDS = /\b(weather|temperature|temp|forecast|rain(ing|y|fall)?|snow(ing)?|humid(ity)?|wind(y)?|sunny|cloudy|storm|monsoon|heat ?wave|mausam|barish)\b/i;
@@ -79,6 +82,98 @@ const liveWeatherLink = (place) =>
 /** The place's name as people say it: "Pune, Maharashtra, India". */
 const placeLabel = (p) => [p.name, p.admin1 && p.admin1 !== p.name ? p.admin1 : null, p.country].filter(Boolean).join(", ");
 
+// Weather changes slowly: a place's report is reused for 10 minutes, so popular questions do not
+// call the (rate-limited) free services again and again.
+const CACHE_MS = 10 * 60_000;
+const MAX_CACHED_PLACES = 200;
+const cache = new Map();
+/** For tests. */
+export const resetWeatherCache = () => cache.clear();
+
+// Both services give the same shape: { label, name, source, time, now, days[3], sunrise, sunset },
+// or { notFound: true } when the place does not exist.
+const fromOpenMeteo = async (place, signal) => {
+    const geo = await getJson(`${GEOCODE_URL}?name=${encodeURIComponent(place)}&count=1&language=en&format=json`, signal);
+    const found = geo?.results?.[0];
+    if (!found) return { notFound: true };
+    const params = new URLSearchParams({
+        latitude: String(found.latitude),
+        longitude: String(found.longitude),
+        current: "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,precipitation",
+        daily: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset",
+        timezone: "auto",
+        forecast_days: "3"
+    });
+    const data = await getJson(`${FORECAST_URL}?${params}`, signal);
+    const c = data?.current;
+    const d = data?.daily;
+    if (!c || !d) throw new Error("Incomplete weather data");
+    return {
+        label: placeLabel(found),
+        name: found.name,
+        source: "Open-Meteo",
+        time: c.time,
+        now: {
+            desc: CONDITIONS[c.weather_code] ?? "mixed conditions",
+            temp: c.temperature_2m,
+            feels: c.apparent_temperature,
+            humidity: c.relative_humidity_2m,
+            wind: c.wind_speed_10m,
+            precip: c.precipitation
+        },
+        days: [0, 1, 2].map((i) => ({
+            desc: CONDITIONS[d.weather_code?.[i]] ?? "mixed conditions",
+            min: d.temperature_2m_min?.[i],
+            max: d.temperature_2m_max?.[i],
+            rain: d.precipitation_probability_max?.[i]
+        })),
+        sunrise: String(d.sunrise?.[0] || "").slice(11),
+        sunset: String(d.sunset?.[0] || "").slice(11)
+    };
+};
+
+// wttr.in (free, no key) finds the place by name itself.
+const fromWttr = async (place, signal) => {
+    const data = await getJson(`${WTTR_URL}/${encodeURIComponent(place)}?format=j1`, signal);
+    const c = data?.current_condition?.[0];
+    const days = Array.isArray(data?.weather) ? data.weather : [];
+    if (!c || days.length === 0) throw new Error("Incomplete weather data");
+    const area = data?.nearest_area?.[0];
+    // wttr.in names the nearest neighbourhood ("Ballard Estate" for Mumbai), so the place the user
+    // asked about is kept, with wttr.in's state and country.
+    const name = place.replace(/\b\p{Ll}/gu, (letter) => letter.toUpperCase());
+    const label = [name, area?.region?.[0]?.value, area?.country?.[0]?.value]
+        .filter((part, i, all) => part && all.indexOf(part) === i)
+        .join(", ");
+    const words = (list) => String(list?.[0]?.value || "").trim().toLowerCase() || "mixed conditions";
+    return {
+        label,
+        name,
+        source: "wttr.in",
+        time: c.localObsDateTime || "",
+        now: {
+            desc: words(c.weatherDesc),
+            temp: Number(c.temp_C),
+            feels: Number(c.FeelsLikeC),
+            humidity: Number(c.humidity),
+            wind: Number(c.windspeedKmph),
+            precip: Number(c.precipMM)
+        },
+        days: days.slice(0, 3).map((day) => {
+            const hours = Array.isArray(day.hourly) ? day.hourly : [];
+            return {
+                // Midday describes the day best.
+                desc: words(hours[Math.floor(hours.length / 2)]?.weatherDesc),
+                min: Number(day.mintempC),
+                max: Number(day.maxtempC),
+                rain: hours.length ? Math.max(...hours.map((h) => Number(h.chanceofrain) || 0)) : undefined
+            };
+        }),
+        sunrise: days[0]?.astronomy?.[0]?.sunrise || "",
+        sunset: days[0]?.astronomy?.[0]?.sunset || ""
+    };
+};
+
 /**
  * Looks up the weather for a question. Never throws.
  * @returns {Promise<{context: string, sources: Array<{title: string, url: string}>}>}
@@ -98,43 +193,44 @@ export const lookUpWeather = async ({ question, signal }) => {
     }
 
     try {
-        const geo = await getJson(`${GEOCODE_URL}?name=${encodeURIComponent(place)}&count=1&language=en&format=json`, signal);
-        const found = geo?.results?.[0];
-        if (!found) {
-            return {
-                sources: [],
-                context: `The user asked about the weather in "${place}", but no place with that name was found. Say so briefly and ask them to check the spelling or name a nearby city.`
-            };
+        const key = place.toLowerCase();
+        const cached = cache.get(key);
+        let report = cached && Date.now() - cached.at < CACHE_MS ? cached.report : null;
+        if (!report) {
+            try {
+                report = await fromOpenMeteo(place, signal);
+            } catch (error) {
+                if (signal?.aborted) throw error;
+                // Free services can refuse busy shared servers (Render's addresses are shared), so a
+                // second free service is asked before giving up.
+                console.warn("Open-Meteo failed, trying wttr.in:", error?.message);
+                report = await fromWttr(place, signal);
+            }
+            if (report.notFound) {
+                return {
+                    sources: [],
+                    context: `The user asked about the weather in "${place}", but no place with that name was found. Say so briefly and ask them to check the spelling or name a nearby city.`
+                };
+            }
+            cache.set(key, { at: Date.now(), report });
+            if (cache.size > MAX_CACHED_PLACES) cache.delete(cache.keys().next().value);
         }
-        const params = new URLSearchParams({
-            latitude: String(found.latitude),
-            longitude: String(found.longitude),
-            current: "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,precipitation",
-            daily: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset",
-            timezone: "auto",
-            forecast_days: "3"
-        });
-        const data = await getJson(`${FORECAST_URL}?${params}`, signal);
-        const c = data?.current;
-        const d = data?.daily;
-        if (!c || !d) throw new Error("Incomplete weather data");
 
-        const label = placeLabel(found);
-        const day = (i, name) =>
-            `${name}: ${CONDITIONS[d.weather_code?.[i]] ?? "mixed conditions"}, ${Math.round(d.temperature_2m_min?.[i])} to ${Math.round(d.temperature_2m_max?.[i])} °C, chance of rain ${d.precipitation_probability_max?.[i] ?? "?"}%`;
+        const { label, name, now, days } = report;
+        const dayNames = ["Today", "Tomorrow", "Day after tomorrow"];
         const link = liveWeatherLink(label);
         return {
             sources: [{ title: `Live weather: ${label}`, url: link }],
             context: [
-                `Live weather data for ${label} (local time ${c.time}), from the Open-Meteo weather service:`,
-                `Now: ${CONDITIONS[c.weather_code] ?? "mixed conditions"}, ${Math.round(c.temperature_2m)} °C (feels like ${Math.round(c.apparent_temperature)} °C), humidity ${c.relative_humidity_2m}%, wind ${Math.round(c.wind_speed_10m)} km/h, precipitation ${c.precipitation} mm.`,
-                day(0, "Today"),
-                day(1, "Tomorrow"),
-                day(2, "Day after tomorrow"),
-                `Sunrise ${String(d.sunrise?.[0] || "").slice(11)}, sunset ${String(d.sunset?.[0] || "").slice(11)} (local time).`,
+                `Live weather data for ${label}${report.time ? ` (local time ${report.time})` : ""}, from the ${report.source} weather service:`,
+                `Now: ${now.desc}, ${Math.round(now.temp)} °C (feels like ${Math.round(now.feels)} °C), humidity ${now.humidity}%, wind ${Math.round(now.wind)} km/h, precipitation ${now.precip} mm.`,
+                ...days.slice(0, 3).map((day, i) =>
+                    `${dayNames[i]}: ${day.desc}, ${Math.round(day.min)} to ${Math.round(day.max)} °C, chance of rain ${day.rain ?? "?"}%`
+                ),
+                report.sunrise ? `Sunrise ${report.sunrise}, sunset ${report.sunset} (local time).` : "",
                 `Answer from this data: lead with the current conditions, then what matters for the question (rain, heat, tomorrow...). Keep it short.`,
-                `End with this link as a short Markdown link, for example [Live forecast for ${found.name}](${link}). Do not also print the bare address.`
-            ].join("\n")
+                `End with this link as a short Markdown link, for example [Live forecast for ${name}](${link}). Do not also print the bare address.`
+            ].filter(Boolean).join("\n")
         };
     } catch (error) {
         if (signal?.aborted) return { sources: [], context: "" };
