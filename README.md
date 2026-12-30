@@ -1,3 +1,7 @@
+
+
+https://github.com/user-attachments/assets/a5884f79-8275-4532-a2bf-0bcd7f5fc044
+
 <div align="center">
 
 # Sova AI
@@ -14,7 +18,10 @@
 
 ![Sova AI demo: streaming code answers, a structured comparison table, live web search with cited sources, reading a chart image, quick chat search, settings and themes, and the phone layout](docs/demo.gif)
 
-[▶ Watch the full demo in 1080p](docs/sova-demo.mp4) (1 min 37 s, recorded on the live site)
+
+
+https://github.com/user-attachments/assets/4e1b8f1d-282c-4061-996d-233348d5131f
+
 
 </div>
 
