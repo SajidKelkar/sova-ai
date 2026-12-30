@@ -98,7 +98,7 @@ try {
     check("clicking a card fills the message box", (await page.getByLabel("Message input").inputValue()).length > 10);
     await page.getByLabel("Message input").fill("");
 
-    // long pasted text: the voice button moves above the send button and the text area gets bigger
+    // long pasted text: the text takes the full width and the buttons move to a row below it
     const typing = page.getByLabel("Message input");
     await typing.fill("hi");
     await page.waitForTimeout(350);
@@ -111,7 +111,7 @@ try {
     const longBox = await typing.boundingBox();
     const micLong = await page.getByLabel("Start voice input").boundingBox();
     const sendLong = await page.getByLabel("Send message").boundingBox();
-    check("long text: the voice button moves above the send button", micLong.y < sendLong.y - 20 && Math.abs(micLong.x - sendLong.x) < 4, JSON.stringify({ micLong, sendLong }));
+    check("long text: the buttons sit in one row below the text (not stacked)", Math.abs(micLong.y - sendLong.y) < 4 && micLong.x < sendLong.x && micLong.y >= longBox.y + longBox.height - 4, JSON.stringify({ micLong, sendLong, longBox }));
     check("long text: the text area is wider", longBox.width > shortBox.width + 30, `${shortBox.width} -> ${longBox.width}`);
     check("long text: the text area is taller", longBox.height > 150, String(longBox.height));
     check("long text: the buttons stay inside the box", sendLong.y + sendLong.height <= (await page.locator(".chat-composer").boundingBox()).y + (await page.locator(".chat-composer").boundingBox()).height + 1);

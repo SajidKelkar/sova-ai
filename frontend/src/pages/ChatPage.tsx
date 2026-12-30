@@ -342,6 +342,7 @@ export function ChatPage() {
   }, [authModal, settingsOpen, isAuthenticated, paletteOpen]);
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const slideTimer = useRef(0);
 
   // Guests: download Google's sign-in script in the background once the page is idle, so the
   // "Sign in with Google" button is ready the moment Log in / Sign up is opened.
@@ -1035,7 +1036,7 @@ export function ChatPage() {
   return (
     <div
       ref={rootRef}
-      className={`surface-app relative flex h-[100dvh] overflow-hidden ${sidebarCollapsed ? '' : 'md:gap-2'}`}
+      className="surface-app relative flex h-[100dvh] overflow-hidden"
     >
       <div className="atmosphere" aria-hidden="true">
         <span className="orb orb-a" />
@@ -1047,7 +1048,9 @@ export function ChatPage() {
       </div>
 
       <div
-        className={`shrink-0 md:relative md:z-10 md:flex md:flex-none md:overflow-hidden md:transition-[width,opacity,visibility] md:duration-300 md:ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        // Only this width animates (the chat panel's margins stay the same), with an even curve, so the
+        // chat slides steadily instead of jumping. The sidebar inside keeps its width, so it never reflows.
+        className={`sidebar-slot shrink-0 md:relative md:z-10 md:flex md:flex-none md:overflow-hidden md:transition-[width,opacity,visibility] md:duration-300 md:ease-[cubic-bezier(0.4,0,0.2,1)] ${
           sidebarCollapsed ? 'md:invisible md:w-0 md:opacity-0' : 'md:w-[296px] md:opacity-100'
         }`}
       >
@@ -1069,11 +1072,8 @@ export function ChatPage() {
       </div>
 
       <div
-        className={`surface-main relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden transition-[margin,border-radius] duration-300 ${
-          sidebarCollapsed
-            ? 'md:m-1.5 md:rounded-[20px] md:border md:border-black/[0.06] md:shadow-[0_10px_40px_-18px_rgba(0,0,0,0.25)] dark:md:border-white/[0.06] dark:md:shadow-[0_20px_54px_-20px_rgba(0,0,0,0.85)]'
-            : 'md:my-2 md:mr-2 md:rounded-[22px] md:border md:border-black/[0.06] md:shadow-[0_10px_40px_-18px_rgba(0,0,0,0.25)] dark:md:border-white/[0.06] dark:md:shadow-[0_20px_54px_-20px_rgba(0,0,0,0.85)]'
-        }`}
+        // The same 8px margins with the sidebar open or closed: nothing else moves while it slides.
+        className="surface-main relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden md:m-2 md:rounded-[22px] md:border md:border-black/[0.06] md:shadow-[0_10px_40px_-18px_rgba(0,0,0,0.25)] dark:md:border-white/[0.06] dark:md:shadow-[0_20px_54px_-20px_rgba(0,0,0,0.85)]"
       >
         <div className="panel-fx" aria-hidden="true">
           <span className="rays" />
@@ -1104,7 +1104,17 @@ export function ChatPage() {
             <Menu className="h-5 w-5" />
           </button>
           <button
-            onClick={() => setSidebarCollapsed((value) => !value)}
+            onClick={() => {
+              // While the sidebar slides, the blurred glass is redrawn on every frame, which made the
+              // slide lag on slower computers. It is paused for the slide (see .is-sliding in index.css).
+              const root = rootRef.current;
+              if (root) {
+                root.classList.add('is-sliding');
+                window.clearTimeout(slideTimer.current);
+                slideTimer.current = window.setTimeout(() => root.classList.remove('is-sliding'), 340);
+              }
+              setSidebarCollapsed((value) => !value);
+            }}
             className={`icon-button hidden ${isAuthenticated ? 'md:flex' : ''}`}
             aria-label="Toggle sidebar"
           >

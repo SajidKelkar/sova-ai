@@ -148,8 +148,8 @@ export function MessageInput({
   // "Search the web" for the next message. Switches itself off after sending, so web searches
   // (a limited free allowance) are only used when the user means to.
   const [webSearch, setWebSearch] = useState(false);
-  // True when the text is long or has several lines. The voice button then sits above the send
-  // button instead of beside it, which gives the text area the full width.
+  // True when the text is long or has several lines. The text then takes the full width of the box
+  // and the buttons sit in a row below it.
   const [stacked, setStacked] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -453,7 +453,7 @@ export function MessageInput({
               ))}
             </ul>
           )}
-          {/* On phones, once the text wraps, the text takes the full width and the buttons move to a row below. */}
+          {/* Once the text wraps, it takes the full width and the buttons move to a row below it. */}
           <div className={`composer-row flex items-end gap-1.5 ${stacked ? 'is-stacked' : ''}`}>
           {canAttach && (
             <>
@@ -498,7 +498,7 @@ export function MessageInput({
           />
 
           <div
-            className={`composer-actions mb-0.5 flex flex-shrink-0 gap-1.5 ${stacked ? 'flex-col items-center' : 'items-center'}`}
+            className="composer-actions mb-0.5 flex flex-shrink-0 items-center gap-1.5"
           >
           <button
             type="button"

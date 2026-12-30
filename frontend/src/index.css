@@ -1766,22 +1766,28 @@ html.fx-lite.dark [aria-modal='true'] > .relative {
   }
 }
 
-/* Phones: four buttons beside the text left it only a few words wide. Once the text wraps, it takes
-   the whole width and the buttons sit in a row below (attach on the left, the rest on the right). */
-@media (max-width: 640px) {
-  .composer-row.is-stacked {
-    flex-wrap: wrap;
-    row-gap: 2px;
-  }
-  .composer-row.is-stacked .composer-text {
-    order: -1;
-    flex-basis: 100%;
-    padding-left: 6px;
-  }
-  .composer-row.is-stacked .composer-actions {
-    flex-direction: row !important;
-    margin-left: auto;
-  }
+/* Once the text wraps onto a second line, it takes the whole width of the message box and the
+   buttons sit in one row below it (attach on the left, the rest on the right), on every screen size. */
+.composer-row.is-stacked {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.composer-row.is-stacked .composer-text {
+  order: -1;
+  flex-basis: 100%;
+  padding-left: 6px;
+}
+.composer-row.is-stacked .composer-actions {
+  margin-left: auto;
+}
+/* While the sidebar slides (desktop), the moving background is paused for 0.3 s, so each frame
+   only has to redraw the slide itself. */
+.is-sliding .atmosphere *,
+.is-sliding .panel-fx * {
+  animation-play-state: paused !important;
+}
+.sidebar-slot {
+  will-change: width;
 }
 /* Attached files: chips above the text in the message box, and on the message once sent. */
 .attachment-list {
