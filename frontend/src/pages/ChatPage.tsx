@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Menu, Moon, PanelLeftClose, PanelLeft, PenSquare, Sun, X } from 'lucide-react';
 import { Sidebar } from '@/components/Sidebar';
 import { MessageList } from '@/components/MessageList';
 import { MessageInput, type ComposerSeed } from '@/components/MessageInput';
+import type { PreparedAttachment } from '@/lib/attachments';
 import { ChatMenu } from '@/components/ChatMenu';
 import { useTheme } from '@/context/ThemeContext';
 import { useToast } from '@/context/ToastContext';
@@ -87,7 +88,12 @@ interface LiveReply {
   reply: NormalizedMessage;
   /** The server has saved it, so the chat's stored messages include it. */
   saved: boolean;
+  /** Regenerate or edit: the saved id of the user message this exchange replaces. */
+  replaces?: string;
 }
+
+// The saved id of a message, if the server has it.
+const savedIdOf = (message: NormalizedMessage) => message.serverId;
 
 // The live reply of a chat that the server has not saved yet, if any.
 function findLiveReply(liveReplies: Map<string, LiveReply>, chatId: string) {
@@ -133,9 +139,9 @@ export function ChatPage() {
   const composerSeedCounter = useRef(0);
 
   // Puts text into the message box. Each call gets a new id, so the same text can be set again.
-  const seedComposer = useCallback((text: string) => {
+  const seedComposer = useCallback((text: string, attachments?: PreparedAttachment[]) => {
     composerSeedCounter.current += 1;
-    setComposerSeed({ text, id: composerSeedCounter.current });
+    setComposerSeed({ text, attachments, id: composerSeedCounter.current });
   }, []);
   const [authModal, setAuthModal] = useState<AuthModal>(null);
   const [pendingMessage, setPendingMessage] = useState<string | null>(null);
@@ -218,12 +224,17 @@ export function ChatPage() {
   const showChatMessages = useCallback(
     (chatId: string, msgs: NormalizedMessage[]) => {
       const live = findLiveReply(liveReplies.current, chatId);
+      // A replacement (regenerate or edit) is saved once the old exchange is gone from the stored copy.
+      const replacedAt = live?.replaces ? msgs.findIndex((message) => savedIdOf(message) === live.replaces) : -1;
       // Saved just now (before the browser heard it was done): the stored copy already has it.
-      const alreadySaved =
-        live && msgs.length >= 2 && msgs[msgs.length - 2].role === 'user' && msgs[msgs.length - 2].content === live.userMsg.content;
+      const alreadySaved = live?.replaces
+        ? replacedAt === -1
+        : live && msgs.length >= 2 && msgs[msgs.length - 2].role === 'user' && msgs[msgs.length - 2].content === live.userMsg.content;
       if (live && !alreadySaved) {
         live.ownerView = activeViewRevision.current;
-        setMessages([...msgs, live.userMsg, live.reply]);
+        // The old exchange is not shown next to the new one that replaces it.
+        const before = replacedAt >= 0 ? msgs.slice(0, replacedAt) : msgs;
+        setMessages([...before, live.userMsg, live.reply]);
         syncLiveReplies();
       } else {
         setMessages(msgs);
@@ -633,8 +644,11 @@ export function ChatPage() {
     }
   }, [handleAuthError, showToast]);
   const handleSend = useCallback(
-    async (content: string, options?: { webSearch?: boolean }) => {
-      if (!content.trim()) return;
+    async (content: string, options?: { webSearch?: boolean; replace?: string; attachments?: PreparedAttachment[] }) => {
+      const files = options?.attachments ?? [];
+      if (!content.trim() && files.length === 0) return;
+      // Regenerate or edit: the saved id of the latest user message, which this exchange replaces.
+      const replaceId = options?.replace;
 
       if (!isAuthenticated) {
         setPendingMessage(content);
@@ -650,7 +664,14 @@ export function ChatPage() {
       setComposerSeed(undefined);
 
       const requestChatId = activeChatRef.current;
-      const userMsg: NormalizedMessage = { id: generateId(), role: 'user', content };
+      // Attached files show on the message at once; an image keeps its preview for this visit.
+      const shownFiles = files.map((file) => ({ kind: file.kind, name: file.name, previewUrl: file.dataUrl }));
+      const userMsg: NormalizedMessage = {
+        id: generateId(),
+        role: 'user',
+        content,
+        ...(shownFiles.length ? { attachments: shownFiles } : {}),
+      };
       // The reply appears at once (with the thinking animation) and fills in as it is written.
       const replyId = generateId();
       const live: LiveReply = {
@@ -660,15 +681,27 @@ export function ChatPage() {
         userMsg,
         reply: { id: replyId, role: 'assistant', content: '', streaming: true },
         saved: false,
+        replaces: replaceId,
       };
+      // The exchange being replaced, kept so it can come back if the new reply fails.
+      let replaced: NormalizedMessage[] = [];
       // The screen showing this reply: where it was sent from, or wherever its chat was opened again.
       const isShown = () => activeViewRevision.current === live.ownerView;
       const updateReply = (change: Partial<NormalizedMessage>) => {
         live.reply = { ...live.reply, ...change };
         if (isShown()) setMessages((prev) => prev.map((message) => (message.id === replyId ? live.reply : message)));
       };
+      // Nothing was saved: the text goes back in the box so it is not lost. A regenerate needs no
+      // text back (the old exchange returns), but an edited message does.
+      const giveBackText = () => {
+        if (!replaceId || replaced[0]?.content !== content) seedComposer(content, files.length ? files : undefined);
+      };
+      // Nothing was saved: the new exchange leaves the screen and a replaced one comes back.
       const removeExchange = () =>
-        setMessages((prev) => prev.filter((message) => message.id !== userMsg.id && message.id !== replyId));
+        setMessages((prev) => [
+          ...prev.filter((message) => message.id !== userMsg.id && message.id !== replyId),
+          ...replaced,
+        ]);
       // The server removes a new chat again when its first reply fails or is stopped before any text.
       let createdChatId: string | null = null;
       const undoNewChat = () => {
@@ -685,7 +718,12 @@ export function ChatPage() {
 
       liveReplies.current.set(replyId, live);
       syncLiveReplies();
-      setMessages((prev) => [...prev, userMsg, live.reply]);
+      setMessages((prev) => {
+        const at = replaceId ? prev.findIndex((message) => savedIdOf(message) === replaceId) : -1;
+        if (at === -1) return [...prev, userMsg, live.reply];
+        replaced = prev.slice(at);
+        return [...prev.slice(0, at), userMsg, live.reply];
+      });
 
       // The reply is revealed at a steady pace instead of in uneven bursts (see smoothText).
       const smooth = createSmoothText((visible) => updateReply({ content: visible }));
@@ -695,6 +733,8 @@ export function ChatPage() {
           chatId: requestChatId,
           content,
           webSearch: options?.webSearch === true,
+          replace: replaceId,
+          attachments: files.map(({ kind, name, dataUrl, text }) => ({ kind, name, dataUrl, text })),
           signal: live.controller.signal,
           onSearching: (stage) => updateReply({ searching: stage }),
           onSources: (sources) => updateReply({ sources }),
@@ -730,7 +770,7 @@ export function ChatPage() {
             undoNewChat();
             if (isShown()) {
               removeExchange();
-              seedComposer(content);
+              giveBackText();
             }
             return;
           }
@@ -739,7 +779,29 @@ export function ChatPage() {
           updateReply({ content: text, streaming: false, stopped: true });
           // The server saves the stopped reply a moment after the connection closes.
           window.setTimeout(() => {
-            if (wasAuthenticated.current) loadChats(false);
+            if (!wasAuthenticated.current) return;
+            loadChats(false);
+            // The saved ids make the stopped reply usable for Regenerate and Edit.
+            const chatId = live.chatId;
+            if (!chatId) return;
+            fetchChatMessages(chatId)
+              .then((saved) => {
+                const [savedUser, savedReply] = saved.slice(-2);
+                if (!isShown() || savedUser?.role !== 'user' || savedReply?.role !== 'assistant') return;
+                if (savedUser.content.trim() !== content.trim()) return;
+                setMessages((prev) =>
+                  prev.map((message) =>
+                    message.id === userMsg.id
+                      ? { ...message, serverId: savedUser.serverId, createdAt: savedUser.createdAt }
+                      : message.id === replyId
+                        ? { ...message, serverId: savedReply.serverId, createdAt: savedReply.createdAt }
+                        : message,
+                  ),
+                );
+              })
+              .catch(() => {
+                // Only the two buttons wait for this; opening the chat again loads the ids.
+              });
           }, 800);
           return;
         }
@@ -752,7 +814,8 @@ export function ChatPage() {
           setMessages((prev) =>
             prev.map((message) =>
               message.id === userMsg.id
-                ? { ...result.userMessage, id: userMsg.id }
+                ? // The image previews exist only here (the server keeps just the file names).
+                  { ...result.userMessage, id: userMsg.id, attachments: userMsg.attachments ?? result.userMessage.attachments }
                 : message.id === replyId
                   ? { ...result.assistantMessage, id: replyId, sources: result.assistantMessage.sources ?? live.reply.sources }
                   : message,
@@ -770,7 +833,7 @@ export function ChatPage() {
         if (isAuthError(err)) {
           // The session expired. Keep the text so it is not lost, and ask the user to log in again.
           handleAuthError(err);
-          seedComposer(content);
+          seedComposer(content, files.length ? files : undefined);
           setAuthModal('login');
           return;
         }
@@ -795,7 +858,7 @@ export function ChatPage() {
         if (isShown()) {
           // Take it off the screen and put the message back in the box.
           removeExchange();
-          seedComposer(content);
+          giveBackText();
           setError(describeSendError(err));
         }
       } finally {
@@ -803,7 +866,7 @@ export function ChatPage() {
         syncLiveReplies();
       }
     },
-    [isAuthenticated, loadChats, loadMessages, handleAuthError, seedComposer, refreshUser, syncLiveReplies, showToast],
+    [isAuthenticated, loadChats, loadMessages, fetchChatMessages, handleAuthError, seedComposer, refreshUser, syncLiveReplies, showToast],
   );
 
   // Stop button: ends the reply on the current screen, keeping what was written.
@@ -819,6 +882,24 @@ export function ChatPage() {
 
   // Put one of your own messages back in the box to edit and send again.
   const handleReuse = useCallback((text: string) => seedComposer(text), [seedComposer]);
+
+  // Regenerate and Edit work on the latest exchange once the server has saved it (its ids are known).
+  const latestExchange = useMemo(() => {
+    const [question, reply] = messages.slice(-2);
+    if (question?.role !== 'user' || reply?.role !== 'assistant' || reply.streaming || !question.serverId) return null;
+    // Images are not stored, so a message with files cannot be sent again the same way.
+    if (question.attachments?.length) return null;
+    return { replace: question.serverId, content: question.content };
+  }, [messages]);
+  const handleRegenerate = useCallback(() => {
+    if (latestExchange) void handleSend(latestExchange.content, { replace: latestExchange.replace });
+  }, [latestExchange, handleSend]);
+  const handleEditLatest = useCallback(
+    (text: string) => {
+      if (latestExchange) void handleSend(text, { replace: latestExchange.replace });
+    },
+    [latestExchange, handleSend],
+  );
 
   const handleLogout = useCallback(async () => {
     try {
@@ -946,6 +1027,8 @@ export function ChatPage() {
       onStop={handleStop}
       disabled={checkingSession}
       isSending={isSending}
+      // Files need an account (they are sent with the message), so guests do not see the button.
+      canAttach={isAuthenticated}
       seed={composerSeed}
     />
   );
@@ -1119,6 +1202,8 @@ export function ChatPage() {
               onDismissError={() => setError(null)}
               onFollowUp={handleSend}
               onReuse={handleReuse}
+              onEditLatest={latestExchange && !isSending ? handleEditLatest : undefined}
+              onRegenerate={latestExchange && !isSending ? handleRegenerate : undefined}
             />
           )}
 

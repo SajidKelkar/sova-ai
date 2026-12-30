@@ -4,11 +4,14 @@ import app from "./src/app.js";
 import connectDb from "./src/config/db.js";
 import { connectRedis, redisClient } from "./src/config/redis.js";
 import { warmUpGoogleKeys } from "./src/utils/googleAuth.js";
+import { flushMonitoring, initMonitoring, reportError } from "./src/config/monitoring.js";
 
 const REQUIRED_ENV = ["MONGO_URL", "JWT_SECRET", "REDIS_URL", "OPENROUTER_API_KEY"];
 
 const startServer = async ()=>{
     try{
+        // Error monitoring (Sentry) starts first, so startup problems are reported too.
+        if (await initMonitoring()) console.log("Error monitoring is on");
         const missing = REQUIRED_ENV.filter((name) => !process.env[name]?.trim());
 
         if (missing.length > 0) {
@@ -59,6 +62,8 @@ const startServer = async ()=>{
     }
     catch(err){
         console.error("Server startup failed:", err);
+        reportError(err, "startup");
+        await flushMonitoring();
         // Exit explicitly: an open MongoDB connection would otherwise keep a half-started server alive.
         process.exit(1);
     }

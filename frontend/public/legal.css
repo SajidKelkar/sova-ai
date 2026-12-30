@@ -1,0 +1,76 @@
+/* Styles for the plain pages (Privacy Policy). Grey and black, like the app. */
+:root {
+  color-scheme: dark light;
+  --bg: #0a0a0b;
+  --text: #d4d4d8;
+  --strong: #fafafa;
+  --muted: #a1a1aa;
+  --line: rgb(255 255 255 / 0.1);
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #fafafa;
+    --text: #3f3f46;
+    --strong: #09090b;
+    --muted: #71717a;
+    --line: rgb(0 0 0 / 0.1);
+  }
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  -webkit-font-smoothing: antialiased;
+}
+main {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 40px 20px 80px;
+}
+h1,
+h2,
+strong {
+  color: var(--strong);
+}
+h1 {
+  margin: 24px 0 4px;
+  font-size: 2rem;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+h2 {
+  margin: 2.2em 0 0.6em;
+  padding-bottom: 0.35em;
+  font-size: 1.2rem;
+  border-bottom: 1px solid var(--line);
+}
+.meta {
+  margin-top: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+ul {
+  padding-left: 1.3em;
+}
+li {
+  margin: 0.45em 0;
+}
+a {
+  color: var(--strong);
+  text-underline-offset: 3px;
+}
+.back {
+  display: inline-block;
+  color: var(--muted);
+  font-size: 0.9rem;
+  text-decoration: none;
+}
+.back:hover {
+  color: var(--strong);
+}

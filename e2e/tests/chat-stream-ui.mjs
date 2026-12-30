@@ -143,7 +143,7 @@ const waitDone = (page) => page.waitForFunction(() => !document.querySelector("[
   check("thinking: the label says Thinking", /Thinking/.test(await page.getByRole("status", { name: "Sova is thinking" }).innerText().catch(() => "")));
   await waitDone(page);
   check("a short greeting reply gets no follow-up suggestions", (await lastReplyText(page)).includes("How can I help") && await page.getByRole("group", { name: "Follow-up suggestions" }).count() === 0);
-  check("buttons under a reply: Copy and Read aloud only (no Quote)", await page.locator(".msg-actions").last().getByRole("button").count() <= 2 && await page.getByLabel("Quote this reply").count() === 0);
+  check("buttons under a reply: Copy, Read aloud and Regenerate only (no Quote)", await page.locator(".msg-actions").last().getByRole("button").count() <= 3 && await page.getByLabel("Quote this reply").count() === 0);
 
   await send(page, "longreply explain everything");
   await waitDone(page);
@@ -305,7 +305,128 @@ const waitDone = (page) => page.waitForFunction(() => !document.querySelector("[
   check("section headings get a divider line", await page.locator(".assistant-message-content h2").last().evaluate((h) => getComputedStyle(h).borderBottomStyle === "solid"));
   await ctx.close();
 }
+// 12) Regenerate and Edit replace the latest exchange
+{
+  const { ctx, page } = await signedInPage();
+  const users = page.locator(".user-message");
+  await send(page, "First question"); await waitDone(page);
+  await send(page, "Second question"); await waitDone(page);
+  const regen = page.getByRole("button", { name: "Regenerate" });
+  check("regenerate: only the latest reply offers it", await appears(regen) && await regen.count() === 1);
+  const oldReply = await lastReplyText(page);
+  await regen.click();
+  // While the new reply starts, only the first reply is complete on screen: the old second one is gone.
+  check("regenerate: the old reply leaves and a new one is written", await appears(page.locator("[data-streaming]"), 3000) && await page.locator(".conversation-message").count() === 4 && await users.count() === 2, String(await page.locator(".conversation-message").count()));
+  await waitDone(page);
+  check("regenerate: still two questions and two replies", await users.count() === 2 && await replies(page).count() === 2 && /Second question/.test(await lastReplyText(page)));
+  // The model sees the first exchange and the question again (3), not the replaced reply too (5).
+  check("regenerate: the new reply ignores the replaced one", /Messages in context: 3/.test(await lastReplyText(page)) && /Messages in context: 3/.test(oldReply), (await lastReplyText(page)).slice(0, 120));
+  // Edit: only the latest question can be edited in place; older ones go back into the message box.
+  await users.last().hover();
+  check("edit: the latest question has Edit, the older one keeps 'Edit and send again'", await page.getByRole("button", { name: "Edit message" }).count() === 1 && await page.getByLabel("Edit and send again").count() === 1);
+  await page.getByRole("button", { name: "Edit message" }).click();
+  const editor = page.getByLabel("Edit your message");
+  check("edit: the question turns into a text box with its text", await appears(editor) && (await editor.inputValue()) === "Second question");
+  await editor.press("Escape");
+  check("edit: Escape cancels and keeps the question", !(await editor.isVisible()) && (await users.last().innerText()).trim() === "Second question");
+  await users.last().hover();
+  await page.getByRole("button", { name: "Edit message" }).click();
+  check("edit: Send is off until the text changes", await page.locator(".inline-editor-send").isDisabled());
+  await editor.fill("Edited question");
+  await editor.press("Enter");
+  await waitDone(page);
+  check("edit: the question is replaced and answered again", await users.count() === 2 && (await users.last().innerText()).trim() === "Edited question" && /Edited question/.test(await lastReplyText(page)));
+  // A reload shows what the server kept: the replaced exchange, not the old one.
+  await page.reload({ waitUntil: "networkidle" });
+  await page.waitForFunction(() => document.querySelectorAll(".user-message").length === 2, null, { timeout: 15000 }).catch(() => {});
+  check("edit: after a reload the chat shows the edited exchange only", await users.count() === 2 && (await users.last().innerText()).trim() === "Edited question" && await replies(page).count() === 2);
+  // A failed reply brings the old exchange back and keeps the edited text.
+  await users.last().hover();
+  await page.getByRole("button", { name: "Edit message" }).click();
+  await editor.fill("please fail this edit");
+  await editor.press("Enter");
+  await waitDone(page);
+  await eventually(async () => (await page.getByRole("alert").count()) > 0, 8000);
+  check("edit failure: the old exchange comes back", (await users.last().innerText()).trim() === "Edited question" && await replies(page).count() === 2);
+  check("edit failure: the edited text is kept in the message box", /please fail this edit/.test(await box(page).inputValue()));
+  await box(page).fill("");
+  // A stopped reply can be regenerated once it is saved.
+  await send(page, "longreply for stop");
+  await page.waitForFunction(() => (document.querySelector("[data-streaming] .assistant-message-content")?.textContent || "").length > 40, null, { timeout: 15000 });
+  await page.getByRole("button", { name: "Stop replying" }).click();
+  const screen = () => page.evaluate(() => [...document.querySelectorAll(".conversation-message")].map((m) => m.innerText.slice(0, 24).replace(/\s+/g, " ")).join(" | "));
+  check("a stopped reply offers Regenerate once saved", await appears(regen, 5000), await screen());
+  await regen.click();
+  await waitDone(page);
+  check("...and regenerating it replaces the stopped reply", await users.count() === 3 && await replies(page).count() === 3, await screen());
+  await ctx.close();
+}
 
+// 13) Attaching images, PDFs and text files
+{
+  // Guests cannot attach (files are sent with a message, which needs an account).
+  {
+    const guest = await b.newContext({ viewport: { width: 1280, height: 820 } });
+    const guestPage = await guest.newPage();
+    await guestPage.goto("http://localhost:5173/", { waitUntil: "networkidle" });
+    check("files: guests do not see the attach button", await guestPage.getByLabel("Attach images or files").count() === 0);
+    await guest.close();
+  }
+  // A one-page PDF with real text, built here so the test needs no files.
+  const makePdf = (text) => {
+    const objects = [
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+      null,
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ];
+    const stream = `BT /F1 18 Tf 20 70 Td (${text}) Tj ET`;
+    objects[3] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
+    let pdf = "%PDF-1.4\n";
+    const offsets = objects.map((body, i) => { const at = pdf.length; pdf += `${i + 1} 0 obj\n${body}\nendobj\n`; return at; });
+    const xref = pdf.length;
+    pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n` + offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("");
+    pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+    return Buffer.from(pdf, "latin1");
+  };
+  const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+  const { ctx, page } = await signedInPage();
+  const fileInput = page.locator('input[type="file"]');
+  check("files: signed-in users get the attach button", await appears(page.getByLabel("Attach images or files")));
+  // A text file
+  await fileInput.setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("The meeting is on Friday.") });
+  check("files: a text file shows as a chip in the message box", await appears(page.locator(".chat-composer .attachment-chip:not([aria-busy])").getByText("notes.txt")));
+  await send(page, "When is the meeting?");
+  await waitDone(page);
+  check("files: the model reads the text file", /Files read: notes\.txt/.test(await lastReplyText(page)), (await lastReplyText(page)).slice(0, 160));
+  check("files: the sent message shows the file", await page.locator(".conversation-message .message-files").getByText("notes.txt").count() === 1);
+  check("files: the message box is empty again", await page.locator(".chat-composer .attachment-chip").count() === 0);
+  check("files: a message with files offers no Regenerate (images are not kept)", await page.getByRole("button", { name: "Regenerate" }).count() === 0);
+  // A PDF: its text is read in the browser (pdf.js, under the page's Content Security Policy)
+  await fileInput.setInputFiles({ name: "hello.pdf", mimeType: "application/pdf", buffer: makePdf("Hello from a PDF") });
+  check("files: a PDF is read and attached", await appears(page.locator(".chat-composer .attachment-chip:not([aria-busy])").getByText("hello.pdf"), 15000));
+  await send(page, "What does the PDF say?");
+  await waitDone(page);
+  check("files: the PDF's text reaches the model", /Files read: hello\.pdf/.test(await lastReplyText(page)) && /Hello from a PDF/.test(await lastReplyText(page)), (await lastReplyText(page)).slice(0, 240));
+  // An image: previewed, sent, and shown on the message
+  await fileInput.setInputFiles({ name: "dot.png", mimeType: "image/png", buffer: PNG });
+  check("files: an image shows a preview", await appears(page.locator(".chat-composer .attachment-thumb")));
+  await send(page, "What is this?");
+  await waitDone(page);
+  check("files: the sent image is shown on the message", await page.locator(".conversation-message img.message-image").count() === 1);
+  check("files: a model that cannot see images gets a note instead", /Image arrived as a note only/.test(await lastReplyText(page)));
+  // Removing a file, and files that cannot be attached
+  await fileInput.setInputFiles({ name: "draft.md", mimeType: "text/markdown", buffer: Buffer.from("# Draft") });
+  await appears(page.locator(".chat-composer .attachment-chip:not([aria-busy])").getByText("draft.md"));
+  await page.getByLabel("Remove draft.md").click();
+  check("files: a file can be removed before sending", await page.locator(".chat-composer .attachment-chip").count() === 0);
+  await fileInput.setInputFiles({ name: "tool.exe", mimeType: "application/x-msdownload", buffer: Buffer.from("MZ") });
+  check("files: an unsupported file is refused with a message", await appears(page.getByText(/is not a supported file/), 5000) && await page.locator(".chat-composer .attachment-chip").count() === 0);
+  await fileInput.setInputFiles({ name: "scan.pdf", mimeType: "application/pdf", buffer: makePdf("") });
+  check("files: a PDF without text explains why", await appears(page.getByText(/has no selectable text/), 15000));
+  await ctx.close();
+}
 check("no page errors", errors.length === 0, errors.join(" | "));
 console.log(results.every(Boolean) ? "ALL CHAT STREAM UI CHECKS PASSED" : "SOME CHAT STREAM UI CHECKS FAILED");
 await b.close();

@@ -1758,6 +1758,135 @@ html.fx-lite.dark [aria-modal='true'] > .relative {
   }
 }
 
+/* Attached files: chips above the text in the message box, and on the message once sent. */
+.attachment-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 4px 8px 6px;
+}
+.attachment-chip {
+  display: inline-flex;
+  max-width: 220px;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 4px 6px 4px 4px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  @apply border border-gray-200 bg-gray-50 text-gray-700 dark:border-white/[0.1] dark:bg-white/[0.05] dark:text-gray-200;
+}
+.attachment-thumb {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  object-fit: cover;
+}
+.attachment-icon {
+  display: flex;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  @apply bg-gray-200 text-gray-600 dark:bg-white/[0.08] dark:text-gray-300;
+}
+.attachment-remove {
+  display: flex;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  @apply text-gray-400 dark:text-gray-500;
+}
+@media (hover: hover) {
+  .attachment-remove:hover {
+    @apply bg-black/[0.06] text-gray-800 dark:bg-white/[0.1] dark:text-white;
+  }
+}
+@media (pointer: coarse) {
+  .attachment-remove {
+    width: 32px;
+    height: 32px;
+  }
+}
+.chat-composer.is-dragging {
+  outline: 2px dashed rgb(var(--brand-1) / 0.45);
+  outline-offset: 3px;
+}
+/* On a sent message. */
+.message-files {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-bottom: 6px;
+  max-width: 85%;
+}
+.message-image {
+  max-height: 180px;
+  max-width: 240px;
+  border-radius: 14px;
+  object-fit: cover;
+  @apply border border-gray-200 dark:border-white/[0.08];
+}
+/* Editing your latest message in place: the bubble becomes a text box with Cancel and Send. */
+.inline-editor {
+  padding: 10px;
+  border-radius: 20px;
+  background: #e9e9ec;
+  border: 1px solid rgb(0 0 0 / 0.08);
+}
+.dark .inline-editor {
+  background: #2a2a2f;
+  border-color: rgb(255 255 255 / 0.12);
+}
+.inline-editor-input {
+  display: block;
+  width: 100%;
+  resize: none;
+  padding: 4px 8px;
+  font-size: 15.5px;
+  line-height: 1.6;
+  background: transparent;
+  outline: none;
+  @apply text-gray-900 dark:text-gray-100;
+}
+.inline-editor-btn {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  transition: background-color 150ms ease, opacity 150ms ease;
+  @apply text-gray-700 dark:text-gray-300;
+}
+@media (hover: hover) {
+  .inline-editor-btn:not(.inline-editor-send):hover {
+    @apply bg-black/[0.06] dark:bg-white/[0.08];
+  }
+}
+.inline-editor-send {
+  @apply bg-gray-900 text-white dark:bg-white dark:text-gray-900;
+}
+@media (hover: hover) {
+  .inline-editor-send:hover:not(:disabled) {
+    @apply bg-gray-700 dark:bg-gray-200;
+  }
+}
+.inline-editor-send:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+@media (pointer: coarse) {
+  .inline-editor-input {
+    font-size: 16px;
+  }
+}
 /* Sova's avatar next to each reply. While thinking, a soft light turns around it. */
 .assistant-avatar {
   position: relative;

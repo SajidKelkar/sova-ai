@@ -1,9 +1,10 @@
-import { Check, Copy, Pencil, Square, Volume2 } from 'lucide-react';
+import { Check, Copy, FileText, Image as ImageIcon, Pencil, RefreshCw, Square, Volume2 } from 'lucide-react';
 import { Suspense, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { LazyMarkdownRenderer } from '@/lib/lazyParts';
 import { ThinkingIndicator } from './LoadingIndicator';
 import type { MessageSource, NormalizedMessage } from '@/api/message';
 import { BrandMark } from './BrandMark';
+import { IS_TOUCH_DEVICE } from '@/lib/platform';
 
 interface MessageBubbleProps {
   message: NormalizedMessage;
@@ -12,6 +13,73 @@ interface MessageBubbleProps {
   isLast?: boolean;
   /** Puts this message back into the message box so it can be edited and sent again. */
   onReuse?: (text: string) => void;
+  /** Only on your latest message: edit it in place and get a new reply instead of the old one. */
+  onEdit?: (text: string) => void;
+  /** Only on the latest reply: write a new reply to the same question instead of this one. */
+  onRegenerate?: () => void;
+}
+
+// Edits your latest message in place. Enter sends (on computers), Shift+Enter adds a line, Escape cancels.
+function InlineEditor({ initial, onCancel, onSave }: { initial: string; onCancel: () => void; onSave: (text: string) => void }) {
+  const [text, setText] = useState(initial);
+  const boxRef = useRef<HTMLTextAreaElement>(null);
+  const changed = text.trim() !== '' && text.trim() !== initial.trim();
+
+  // Grows with its text, up to a limit, and starts with the cursor at the end.
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box) return;
+    box.style.height = 'auto';
+    box.style.height = `${Math.min(box.scrollHeight, 320)}px`;
+  }, [text]);
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box) return;
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
+  }, []);
+
+  const save = () => {
+    if (changed) onSave(text.trim());
+  };
+
+  return (
+    <form
+      className="inline-editor w-full sm:max-w-[80%]"
+      onSubmit={(event) => {
+        event.preventDefault();
+        save();
+      }}
+    >
+      <textarea
+        ref={boxRef}
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            onCancel();
+          } else if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !IS_TOUCH_DEVICE) {
+            // Like the message box: on phones Enter adds a line and the Send button sends.
+            event.preventDefault();
+            save();
+          }
+        }}
+        aria-label="Edit your message"
+        rows={1}
+        maxLength={20000}
+        className="inline-editor-input"
+      />
+      <div className="mt-2 flex justify-end gap-2">
+        <button type="button" onClick={onCancel} className="inline-editor-btn">
+          Cancel
+        </button>
+        <button type="submit" disabled={!changed} className="inline-editor-btn inline-editor-send">
+          Send
+        </button>
+      </div>
+    </form>
+  );
 }
 
 const CAN_SPEAK = typeof window !== 'undefined' && 'speechSynthesis' in window;
@@ -106,8 +174,13 @@ export const MessageBubble = memo(function MessageBubble({
   className,
   isLast = false,
   onReuse,
+  onEdit,
+  onRegenerate,
 }: MessageBubbleProps) {
   const [speaking, setSpeaking] = useState(false);
+  const [editing, setEditing] = useState(false);
+  // The editor closes if this message stops being editable (for example a reply started elsewhere).
+  const isEditing = editing && Boolean(onEdit);
   const isSpeakingRef = useRef(false);
   const { copied, copy } = useCopy(message.content);
 
@@ -159,12 +232,47 @@ export const MessageBubble = memo(function MessageBubble({
     return (
       <div className={`conversation-message group px-4 py-3 sm:px-6 ${className || ''}`}>
         <div className="mx-auto flex max-w-4xl flex-col items-end">
+          {isEditing && onEdit ? (
+            <InlineEditor
+              initial={message.content}
+              onCancel={() => setEditing(false)}
+              onSave={(text) => {
+                setEditing(false);
+                onEdit(text);
+              }}
+            />
+          ) : (
+          <>
+          {message.attachments && message.attachments.length > 0 && (
+            <ul className="message-files" aria-label="Attached files">
+              {message.attachments.map((file, index) =>
+                file.kind === 'image' && file.previewUrl ? (
+                  <li key={index}>
+                    <img src={file.previewUrl} alt={file.name} className="message-image" />
+                  </li>
+                ) : (
+                  <li key={index} className="attachment-chip" title={file.name}>
+                    <span className="attachment-icon">
+                      {file.kind === 'image' ? <ImageIcon className="h-4 w-4" /> : <FileText className="h-4 w-4" />}
+                    </span>
+                    <span className="min-w-0 truncate pr-1">{file.name}</span>
+                  </li>
+                ),
+              )}
+            </ul>
+          )}
+          {message.content && (
           <div className="user-message max-w-[85%] rounded-[22px] rounded-br-md px-[18px] py-2.5 sm:max-w-[72%]">
             <p className="whitespace-pre-wrap break-words">{message.content}</p>
           </div>
+          )}
           <div className="msg-actions msg-actions-hover mt-1 flex items-center gap-0.5">
             {timeLabel && <span className="mr-1 text-[11px] text-gray-400 dark:text-gray-500">{timeLabel}</span>}
-            {onReuse && (
+            {onEdit ? (
+              <ActionButton label="Edit message" onClick={() => setEditing(true)}>
+                <Pencil className="h-3.5 w-3.5" />
+              </ActionButton>
+            ) : onReuse && (
               <ActionButton label="Edit and send again" onClick={() => onReuse(message.content)}>
                 <Pencil className="h-3.5 w-3.5" />
               </ActionButton>
@@ -173,6 +281,8 @@ export const MessageBubble = memo(function MessageBubble({
               {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
             </ActionButton>
           </div>
+          </>
+          )}
         </div>
       </div>
     );
@@ -214,6 +324,11 @@ export const MessageBubble = memo(function MessageBubble({
                   {CAN_SPEAK && (
                     <ActionButton label={speaking ? 'Stop reading' : 'Read aloud'} onClick={handleSpeak} pressed={speaking}>
                       {speaking ? <Square className="h-3.5 w-3.5" fill="currentColor" strokeWidth={0} /> : <Volume2 className="h-4 w-4" />}
+                    </ActionButton>
+                  )}
+                  {onRegenerate && (
+                    <ActionButton label="Regenerate" onClick={onRegenerate}>
+                      <RefreshCw className="h-4 w-4" />
                     </ActionButton>
                   )}
                   {message.stopped && <span className="ml-1.5 text-[12px] text-gray-400 dark:text-gray-500">Stopped</span>}

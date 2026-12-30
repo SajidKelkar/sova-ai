@@ -87,6 +87,19 @@ export const withSingleSystemMessage = (messages) => {
     return system.length ? [{ role: "system", content: system.join("\n\n") }, ...rest] : rest;
 };
 
+// Providers that can look at images (in OpenAI's image_url format). The others get the text only,
+// with a note that an image was attached, so they say they cannot see it instead of guessing.
+const SEES_IMAGES = new Set(["gemini"]);
+export const hasImages = (messages) => messages.some((m) => Array.isArray(m.content));
+export const withoutImages = (messages) =>
+    messages.map((m) => {
+        if (!Array.isArray(m.content)) return m;
+        const text = m.content.filter((p) => p.type === "text").map((p) => p.text).join("\n\n");
+        const count = m.content.filter((p) => p.type === "image_url").length;
+        const note = `[The user attached ${count === 1 ? "an image" : `${count} images`} that you cannot see. Say that you could not view ${count === 1 ? "it" : "them"} right now, and ask the user to describe ${count === 1 ? "it" : "them"} or try again in a moment.]`;
+        return { ...m, content: `${text}\n\n${note}` };
+    });
+
 // A short, safe description of a failure (provider and status only: no message text, no keys).
 const describeAttempt = (name, error) => {
     const kind =
@@ -106,18 +119,21 @@ export const resetProviderCooldowns = () => cooldownUntil.clear();
  * you pick one good free model instead of the random "openrouter/free" router.
  */
 export const streamWithFallback = async ({ model, messages, signal, onDelta }) => {
+    const withImages = hasImages(messages);
+    const textOnly = withImages ? withoutImages(messages) : messages;
+    const messagesFor = (name) => (SEES_IMAGES.has(name) ? messages : textOnly);
     const steps = [
         {
             name: "openrouter",
             run: (firstDataTimeoutMs, forward, firstWordsTimeoutMs) =>
-                streamAiResponse({ model: env("OPENROUTER_MODEL") || model, messages, signal, onDelta: forward, firstDataTimeoutMs, firstWordsTimeoutMs })
+                streamAiResponse({ model: env("OPENROUTER_MODEL") || model, messages: messagesFor("openrouter"), signal, onDelta: forward, firstDataTimeoutMs, firstWordsTimeoutMs })
         },
         ...configuredFallbackProviders().map((provider) => ({
             name: provider.name,
             run: (firstDataTimeoutMs, forward, firstWordsTimeoutMs) =>
                 streamOpenAiCompatible({
                     ...provider,
-                    messages: withSingleSystemMessage(messages),
+                    messages: withSingleSystemMessage(messagesFor(provider.name)),
                     signal,
                     onDelta: forward,
                     firstDataTimeoutMs,
@@ -133,7 +149,9 @@ export const streamWithFallback = async ({ model, messages, signal, onDelta }) =
         .split(",")
         .map((name) => name.trim().toLowerCase())
         .filter(Boolean);
-    const rank = (name) => (order.includes(name) ? order.indexOf(name) : order.length);
+    // A message with images goes to a provider that can see them first.
+    const rank = (name) =>
+        withImages && SEES_IMAGES.has(name) ? -1 : order.includes(name) ? order.indexOf(name) : order.length;
     const sorted = [...steps].sort((a, b) => rank(a.name) - rank(b.name));
 
     // Providers that are cooling down go to the back, but are still tried if nothing else works.

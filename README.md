@@ -3,8 +3,9 @@
 **A fast, secure AI chat assistant with live answers: streaming replies, web search with sources, live weather, and a fallback chain of free AI models.**
 
 [![CI](https://github.com/SajidKelkar/sova-ai/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/SajidKelkar/sova-ai/actions/workflows/ci.yml)
+[![Uptime](https://github.com/SajidKelkar/sova-ai/actions/workflows/keep-awake.yml/badge.svg)](https://github.com/SajidKelkar/sova-ai/actions/workflows/keep-awake.yml)
 
-**Live:** [sova-ai-assistant.vercel.app](https://sova-ai-assistant.vercel.app/)
+**Live:** [sova-ai-assistant.vercel.app](https://sova-ai-assistant.vercel.app/) · [Privacy Policy](https://sova-ai-assistant.vercel.app/privacy)
 
 Built with React, TypeScript, Node.js, Express, MongoDB, Redis, OpenRouter, Gemini, Groq, Cloudflare Workers AI, Tavily and Open-Meteo.
 
@@ -36,7 +37,10 @@ Built with React, TypeScript, Node.js, Express, MongoDB, Redis, OpenRouter, Gemi
 - **Keep typing while Sova replies.** Only the chat that is replying is busy; you can open other chats meanwhile, and a reply keeps streaming in the background.
 - **Rich answers:** Markdown, tables, lists, and code blocks with syntax colouring and a copy button.
 - **Citations:** facts from the web are marked [1], [2] as small badges that open the source, with numbered source chips under the reply.
-- **Follow-up suggestions** under substantial answers (none under "hello"), **Copy**, **Read aloud**, and **Edit and send again**.
+- **Regenerate** the latest reply, or **edit your latest message** in place. The new exchange replaces the old one in a single database transaction, so the history never holds both, and a failed attempt brings the old one back.
+- **Attach images, PDFs and text files** (up to 4 per message; paste a screenshot or drag files in). Images are resized in the browser and sent to Gemini, which can see them; models that cannot see images are told so instead of guessing. PDF text is extracted in the browser with pdf.js, so every model in the chain can read documents, and follow-up questions keep working.
+- **Well-structured answers:** headings, lists and one question per line for Q&A and quizzes.
+- **Follow-up suggestions** under substantial answers (none under "hello"), **Copy**, **Read aloud**, and **Edit and send again** for older messages.
 - **Voice input** in browsers that support it.
 
 ### Live, up-to-date answers
@@ -87,17 +91,29 @@ You send a message
 
 ```mermaid
 flowchart LR
-    B[Browser: React app on Vercel] -->|HTTPS + cookie session| S[Express API on Render]
-    S --> C[Checks: session, CSRF origin, rate limits, usage]
+    subgraph Browser["Browser: React app on Vercel"]
+        UI[Chat UI]
+        F[Files: images resized, PDF text read with pdf.js]
+    end
+    UI -->|HTTPS + cookie session| S[Express API on Render]
+    F --> UI
+    S --> C[Checks in parallel: session, CSRF origin, rate limits, usage]
     C --> L{Needs fresh facts?}
     L -->|weather| W[Open-Meteo weather]
     L -->|current events| T[Tavily web search]
     L -->|no| P
-    W --> P[AI provider chain]
+    W --> P
     T --> P
-    P -->|Server-Sent Events| B
+    subgraph P["AI provider chain: first one that answers"]
+        direction LR
+        G[Gemini<br/>sees images] --> O[OpenRouter] --> Q[Groq] --> CF[Cloudflare Workers AI]
+    end
+    P -->|Server-Sent Events, word by word| UI
     S --> M[(MongoDB: users, chats, messages)]
     S --> R[(Redis: limits, locks, caches)]
+    S -.->|errors only, no personal data| E[Sentry]
+    UI -.-> E
+    GH[GitHub Actions: CI + uptime check every 10 min] -.-> S
 ```
 
 - The server keeps no user state in memory (sessions, limits, locks and caches live in Redis and MongoDB), so several server instances can run side by side.
@@ -116,6 +132,8 @@ flowchart LR
 | Live data | Tavily (web search), Open-Meteo (weather) |
 | Data | MongoDB Atlas, Redis |
 | Hosting | Vercel (frontend), Render (backend) |
+| Files | pdf.js (PDF text in the browser), Canvas (image resizing) |
+| Monitoring | Sentry (errors, optional), GitHub Actions uptime check |
 | Testing | Node test runner, Playwright, GitHub Actions |
 
 ---
@@ -165,8 +183,11 @@ All settings are environment variables. `backend/.env.example` lists every one w
 | `SEARCH_DAILY_LIMIT`, `SEARCH_USER_DAILY_LIMIT` | no | Web searches per day for the site (default 30) and per user (default 10) |
 | `TOKEN_LIMIT`, `TOKEN_WINDOW_SECONDS` | no | Usage limit per user (default 10,000 tokens per 5 hours) |
 | `MONGO_DB_NAME` | no | Database name (default `GPT`; the live site uses it) |
+| `SENTRY_DSN` | no | Error monitoring for the server ([Sentry](https://sentry.io), free plan) |
 
-Frontend (`frontend/.env`): `VITE_API_BASE_URL` (the API address) and optionally `VITE_GOOGLE_CLIENT_ID`.
+Frontend (`frontend/.env`): `VITE_API_BASE_URL` (the API address), and optionally `VITE_GOOGLE_CLIENT_ID` and `VITE_SENTRY_DSN` (error monitoring in the browser).
+
+**Error monitoring** is off until a Sentry key is set; without one, Sentry is not even included in the build. When on, only errors are reported: no performance tracing, no session replay, and message text, passwords, cookies and typed input are removed before a report is sent.
 
 Providers without a key are skipped, so Sova runs with OpenRouter alone and gets better with each key you add. **Never commit `.env` files or keys.**
 
@@ -179,7 +200,8 @@ Providers without a key are skipped, so Sova runs with OpenRouter alone and gets
 - **Passwords:** bcrypt (cost 12), strength rules, constant-time responses for unknown accounts.
 - **Rate limits:** per IP, per user, per message, and **10 sign-in attempts per account per 15 minutes**.
 - **Google sign-in:** ID tokens are verified (audience, issuer, verified email); existing email accounts are never linked silently.
-- **AI safety:** web pages and search results are given to the AI as clearly fenced untrusted data that it must never take instructions from. Images in replies are shown as links and never loaded automatically, so a manipulated reply cannot leak data through an image address. Only `https` source links are shown.
+- **File uploads:** only PNG, JPEG and WebP images (checked on the server) and extracted text are accepted; large bodies are read only after the sign-in check, and every other route keeps a 256 KB limit. Images are never stored. PDFs are read with a patched pdf.js with scripting, fonts and WebAssembly switched off.
+- **AI safety:** web pages, search results and attached documents are given to the AI as clearly fenced data that it must never take instructions from. Images in replies are shown as links and never loaded automatically, so a manipulated reply cannot leak data through an image address. Only `https` source links are shown.
 - **Browser protections:** a strict Content Security Policy (scripts only from Sova and Google sign-in; the one inline script is allowed by its hash), HSTS, no framing by other sites, `nosniff`, a strict referrer policy and a limited permissions policy.
 - **Input validation** with Zod on every endpoint, size limits on requests and messages, and ownership checks on every chat and message.
 - **No secrets in the browser or the logs;** error messages never expose provider details.
@@ -190,13 +212,13 @@ Providers without a key are skipped, so Sova runs with OpenRouter alone and gets
 ## Testing
 
 ```bash
-# Backend unit tests (about 120 tests: AI chain, streaming, web search, weather, limits, auth...)
+# Backend unit tests (about 145 tests: AI chain, streaming, web search, weather, files, limits, auth...)
 cd backend && npm test
 
 # Frontend: types, lint, production build
 cd frontend && npm run typecheck && npm run lint && npm run build
 
-# End-to-end: 17 suites, about 400 checks in a real browser (desktop and phone) and against the API
+# End-to-end: 17 suites, about 450 checks in a real browser (desktop and phone) and against the API
 cd e2e && npm install && npx playwright install chromium
 npm run server                                   # terminal 1: test backend (in-memory database, mock AI)
 cd ../frontend && VITE_API_BASE_URL=http://localhost:3000 npm run build \
@@ -206,7 +228,7 @@ cd ../e2e && npm test                            # terminal 3 (or name suites: n
 
 The test backend uses an in-memory MongoDB and Redis, a mock AI, and stand-ins for Google sign-in, web search and weather, so tests never touch real data or services.
 
-**Continuous integration:** every push to `main` runs all of the above on GitHub Actions. A second scheduled workflow pings the backend every 10 minutes so the free Render service does not fall asleep.
+**Continuous integration:** every push to `main` runs all of the above on GitHub Actions. A second scheduled workflow (**Uptime**) pings the backend every 10 minutes. It keeps the free Render service awake, and turns the uptime badge red (and emails the owner) if the server stops answering.
 
 ---
 
@@ -232,7 +254,7 @@ Sova runs entirely on free plans. Roughly:
 | Open-Meteo | free for non-commercial use (a paid plan is needed for commercial use) |
 | Render | the free service sleeps after 15 minutes without requests (the keep-awake workflow prevents this) |
 
-Together that is enough for a few dozen people chatting at the same time and about a thousand replies a day. Gemini's free tier may use messages to improve Google's products, so mention this in a privacy policy before a public launch.
+Together that is enough for a few dozen people chatting at the same time and about a thousand replies a day. Gemini's free tier may use messages to improve Google's products; the [Privacy Policy](frontend/public/privacy.html) says so.
 
 ---
 
@@ -244,26 +266,27 @@ sova-ai/
 │   ├── server.js                  start-up, database and Redis connections
 │   ├── src/
 │   │   ├── app.js                 Express app, security headers, CORS, CSRF origin check
-│   │   ├── config/                database, Redis, OpenRouter, models, usage limits
+│   │   ├── config/                database, Redis, OpenRouter, models, usage limits, error monitoring
 │   │   ├── controllers/           users, chats, messages (streaming replies)
 │   │   ├── middlewares/           auth, rate limits, usage, parallel pre-checks
 │   │   ├── models/                User, Chat, Message (Mongoose)
 │   │   ├── routes/                /api/user, /api/chat, /api/message
 │   │   ├── service/               AI chain, providers, web search, weather, summaries
-│   │   ├── utils/                 prompt building, tokens, locks, Google sign-in
+│   │   ├── utils/                 prompt building, attachments, regenerate/edit, tokens, locks, Google sign-in
 │   │   └── validators/            request validation (Zod)
 │   └── test/                      unit tests
 ├── frontend/
 │   ├── index.html
 │   ├── vercel.json                headers, caching, routes
+│   ├── public/privacy.html        Privacy Policy (a plain page, no scripts)
 │   └── src/
 │       ├── api/                   API client, streaming reader
 │       ├── components/            chat, messages, dialogs, settings, sidebar
 │       ├── context/               auth, theme, toasts
-│       ├── lib/                   drafts, chat URLs, smooth streaming, effects quality...
+│       ├── lib/                   attachments, drafts, chat URLs, smooth streaming, monitoring...
 │       └── pages/ChatPage.tsx     the chat screen
 ├── e2e/                           Playwright and API test suites, test backend
-└── .github/workflows/             CI and keep-awake
+└── .github/workflows/             CI and the uptime check (also keeps the backend awake)
 ```
 
 ---
@@ -283,7 +306,7 @@ sova-ai/
 | GET | `/api/chat/getRecentChats` | List chats |
 | DELETE | `/api/chat/:chatId`, `/api/chat` | Delete one chat or all chats |
 | GET | `/api/message/:chatId` | Messages of a chat |
-| POST | `/api/message`, `/api/message/:chatId` | Send a message (new chat or existing); with `Accept: text/event-stream` the reply streams as events `meta`, `status`, `sources`, `delta`, `done` or `error` |
+| POST | `/api/message`, `/api/message/:chatId` | Send a message (new chat or existing), optionally with `attachments` (images and document text) or `replace` (the id of your latest message, to regenerate or edit it). With `Accept: text/event-stream` the reply streams as events `meta`, `status`, `sources`, `delta`, `done` or `error` |
 
 All routes except sign-up and sign-in need a session cookie.
 
@@ -293,9 +316,9 @@ All routes except sign-up and sign-in need a session cookie.
 
 - Paid plan: better models, more searches and higher limits for subscribers (Razorpay or Stripe)
 - Email verification and "Forgot password"
-- File and image uploads
 - Pagination for very long chat lists
-- Privacy policy and terms pages
+- Terms of use page
+- Keep attached images (with free storage) so a message with images can be regenerated
 
 ---
 

@@ -3,6 +3,7 @@ import cookieParser from "cookie-parser";
 import cors from "cors";
 import helmet from "helmet";
 import { createOriginGuard } from "./middlewares/originGuard.js";
+import { reportError } from "./config/monitoring.js";
 
 const app = express();
 
@@ -26,7 +27,12 @@ app.use(cors({
     credentials: true
 }));
 
-app.use(express.json({ limit: "256kb" }));
+// Sending a message may carry images and document text (see utils/attachments.js). Its body is read
+// by the message router after the sign-in check, so only signed-in users can send large bodies.
+// Everything else keeps the small limit.
+const smallJson = express.json({ limit: "256kb" });
+const isSendMessage = (req) => req.method === "POST" && /^\/api\/message(\/[^/]*)?\/?$/.test(req.path);
+app.use((req, res, next) => (isSendMessage(req) ? next() : smallJson(req, res, next)));
 app.use(cookieParser());
 
 // Refuse state-changing requests that another website started with the user's cookie.
@@ -74,6 +80,7 @@ app.use((err, req, res, next) => {
     }
 
     console.error("Unhandled error:", err);
+    reportError(err, "express");
 
     if (res.headersSent) {
         return next(err);

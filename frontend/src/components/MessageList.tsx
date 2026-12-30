@@ -11,6 +11,10 @@ interface MessageListProps {
   /** Sends a follow-up question right away (used by the quick follow-up buttons). */
   onFollowUp?: (text: string) => void;
   onReuse?: (text: string) => void;
+  /** Edits the latest question in place, replacing it and its reply. */
+  onEditLatest?: (text: string) => void;
+  /** Writes a new reply to the latest question, replacing the current one. */
+  onRegenerate?: () => void;
 }
 
 // Within this distance from the bottom the view keeps following new messages.
@@ -48,6 +52,8 @@ export function MessageList({
   onDismissError,
   onFollowUp,
   onReuse,
+  onEditLatest,
+  onRegenerate,
 }: MessageListProps) {
   const endRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -132,15 +138,21 @@ export function MessageList({
         className="min-h-0 w-full min-w-0 flex-1 overflow-y-auto overscroll-contain"
       >
         <div className="mx-auto w-full max-w-4xl pb-6 pt-[4.5rem]">
-          {messages.map((msg) => (
-            <MessageBubble
-              key={msg.id}
-              message={msg}
-              className={enteringIds.has(msg.id) ? 'message-enter' : undefined}
-              isLast={msg.id === lastMessage?.id && msg.role === 'assistant'}
-              onReuse={onReuse}
-            />
-          ))}
+          {messages.map((msg, index) => {
+            const isLastReply = msg.id === lastMessage?.id && msg.role === 'assistant';
+            const isLatestQuestion = msg.role === 'user' && index === messages.length - 2 && lastMessage?.role === 'assistant';
+            return (
+              <MessageBubble
+                key={msg.id}
+                message={msg}
+                className={enteringIds.has(msg.id) ? 'message-enter' : undefined}
+                isLast={isLastReply}
+                onReuse={onReuse}
+                onEdit={isLatestQuestion ? onEditLatest : undefined}
+                onRegenerate={isLastReply ? onRegenerate : undefined}
+              />
+            );
+          })}
 
           {showFollowUps && (
             <div
@@ -149,8 +161,9 @@ export function MessageList({
               aria-label="Follow-up suggestions"
               role="group"
             >
-              {/* Indented by the avatar (30px) plus its gap, so the chips line up with the reply text. */}
-              <div className="mx-auto flex w-full max-w-4xl flex-wrap gap-2 pl-[42px] sm:pl-[46px]">
+              {/* Indented by the avatar (30px) plus its gap, so the chips line up with the reply text. On
+                  phones the avatar sits above the reply, so there is no indent. */}
+              <div className="mx-auto flex w-full max-w-4xl flex-wrap gap-2 sm:pl-[46px]">
                 {followUps.map((item) => (
                   <button
                     key={item.label}

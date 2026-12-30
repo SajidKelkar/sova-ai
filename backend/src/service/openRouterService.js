@@ -66,13 +66,20 @@ const estimateTokens = (text) => Math.ceil(text.length / 4);
 
 // Reads the token usage the provider reported. Some providers omit it; then it is estimated so the
 // reply is not counted as free against the user's token limit.
+// Roughly what one image costs on Gemini. Counting its base64 data as text would be ~1000x too much.
+const IMAGE_TOKENS = 258;
+const estimateMessageTokens = (content) =>
+    Array.isArray(content)
+        ? content.reduce((sum, part) => sum + (part?.type === "text" ? estimateTokens(part.text || "") : IMAGE_TOKENS), 0)
+        : estimateTokens(content || "");
+
 export const normalizeUsage = (usage, messages, aiReply) => {
     let promptTokens = usage?.promptTokens ?? usage?.prompt_tokens ?? 0;
     let completionTokens = usage?.completionTokens ?? usage?.completion_tokens ?? 0;
     let totalTokens = usage?.totalTokens ?? usage?.total_tokens ?? promptTokens + completionTokens;
 
     if (!(totalTokens > 0)) {
-        promptTokens = estimateTokens(messages.map((message) => message.content).join(""));
+        promptTokens = messages.reduce((sum, message) => sum + estimateMessageTokens(message.content), 0);
         completionTokens = estimateTokens(aiReply);
         totalTokens = promptTokens + completionTokens;
     }

@@ -1,10 +1,11 @@
-# Keeps the free Render backend awake. Render's free plan puts a service to sleep after 15 minutes
+# Keeps the free Render backend awake, and doubles as an uptime check (the README badge). Render's free plan puts a service to sleep after 15 minutes
 # without requests, and the next visitor then waits 30-60 seconds. A tiny request every 10 minutes
 # prevents that. One always-on free service uses about 744 of Render's 750 free hours a month.
 #
 # Notes: GitHub may start scheduled runs a few minutes late, and it pauses scheduled workflows in
 # repositories with no activity for 60 days (re-enable it in the Actions tab).
-name: Keep backend awake
+# Shown on the README badge.
+name: Uptime
 
 on:
   schedule:
@@ -31,4 +32,7 @@ jobs:
             fi
             sleep 5
           done
-          echo "::warning::The backend did not answer the health check."
+          # Failing (instead of only warning) makes the README's uptime badge turn red and GitHub email
+          # the repository owner, so a real outage is noticed. Waking from sleep is covered above.
+          echo "::error::The backend did not answer the health check."
+          exit 1

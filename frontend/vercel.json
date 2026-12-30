@@ -1,5 +1,8 @@
 {
-  "rewrites": [{ "source": "/c/:chatId", "destination": "/index.html" }],
+  "rewrites": [
+    { "source": "/c/:chatId", "destination": "/index.html" },
+    { "source": "/privacy", "destination": "/privacy.html" }
+  ],
   "headers": [
     {
       "source": "/(.*)",

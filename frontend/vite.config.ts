@@ -11,7 +11,17 @@ import { fileURLToPath, URL } from 'node:url';
  * time, so editing it can never silently break or weaken the policy.
  * Only for builds: the dev server injects its own inline scripts.
  */
-function contentSecurityPolicy(apiBaseUrl: string | undefined): Plugin {
+// The address error reports go to, from the Sentry key (only when error monitoring is set up).
+function sentryOrigin(dsn: string | undefined): string {
+  try {
+    const url = dsn ? new URL(dsn) : null;
+    return url?.protocol === 'https:' ? url.origin : '';
+  } catch {
+    return '';
+  }
+}
+
+function contentSecurityPolicy(apiBaseUrl: string | undefined, sentryDsn?: string): Plugin {
   return {
     name: 'content-security-policy',
     apply: 'build',
@@ -31,7 +41,7 @@ function contentSecurityPolicy(apiBaseUrl: string | undefined): Plugin {
         // Profile pictures of Google accounts; data: for small inline images.
         "img-src 'self' data: https://*.googleusercontent.com",
         "font-src 'self' data:",
-        `connect-src 'self' ${api} ${google}`,
+        `connect-src 'self' ${api} ${google} ${sentryOrigin(sentryDsn)}`,
         `frame-src ${google}`,
         "object-src 'none'",
         "base-uri 'self'",
@@ -55,7 +65,7 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [
       react(),
-      contentSecurityPolicy(env.VITE_API_BASE_URL?.trim()),
+      contentSecurityPolicy(env.VITE_API_BASE_URL?.trim(), env.VITE_SENTRY_DSN?.trim()),
       {
         // Opens the connection to the API server while the page is still loading, so the first
         // request (checking whether you are signed in) does not wait for DNS and TLS.

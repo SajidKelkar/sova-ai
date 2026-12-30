@@ -304,6 +304,13 @@ export function SignupDialog({ onClose, onNavigate, onSuccess }: SignupDialogPro
             Sign in
           </button>
         </p>
+        <p className="mt-3 text-center text-xs text-gray-400 dark:text-gray-500">
+          By creating an account you agree to the{' '}
+          <a href="/privacy" target="_blank" rel="noopener" className="underline underline-offset-2 hover:text-gray-600 dark:hover:text-gray-300">
+            Privacy Policy
+          </a>
+          .
+        </p>
       </div>
     </div>
   );

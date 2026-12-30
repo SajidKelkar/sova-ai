@@ -1,8 +1,17 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowUp, Globe, Mic, Square } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
+import { ArrowUp, FileText, Globe, Loader2, Mic, Paperclip, Square, X } from 'lucide-react';
 import { useToast } from '@/context/ToastContext';
 import { IS_TOUCH_DEVICE } from '@/lib/platform';
 import { readDraft, writeDraft } from '@/lib/drafts';
+import {
+  ACCEPTED_FILES,
+  AttachmentError,
+  MAX_ATTACHMENTS,
+  MAX_DOCUMENT_CHARS,
+  MAX_IMAGES,
+  prepareAttachment,
+  type PreparedAttachment,
+} from '@/lib/attachments';
 
 const MAX_LENGTH = 20000;
 // One line of text is 44px tall; anything taller means the text wraps onto a second line.
@@ -39,12 +48,16 @@ function writeStored(key: string, value: string) {
 
 export interface ComposerSeed {
   text: string;
+  /** Files to put back (for example after a reply failed). */
+  attachments?: PreparedAttachment[];
   /** Changes on every request, so setting the same text twice still updates the box. */
   id: number;
 }
 
 interface MessageInputProps {
-  onSend: (content: string, options?: { webSearch?: boolean }) => void;
+  onSend: (content: string, options?: { webSearch?: boolean; attachments?: PreparedAttachment[] }) => void;
+  /** Shows the button for attaching images and documents. */
+  canAttach?: boolean;
   /** Stops the reply that is being written. */
   onStop?: () => void;
   /** Sending is not possible right now (for example while the session is being checked). */
@@ -102,14 +115,34 @@ export function MessageInput({
   isSending,
   seed,
   draftKey,
+  canAttach = false,
 }: MessageInputProps) {
   const [text, setText] = useState(() => seed?.text || readDraft(draftKey));
+  // Files ready to send with the next message, and how many are still being read.
+  const [attachments, setAttachments] = useState<PreparedAttachment[]>(() => seed?.attachments ?? []);
+  const [preparing, setPreparing] = useState<{ id: number; name: string }[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const prepareCounter = useRef(0);
+  // The attached files and the number still being read, for the limit checks in addFiles.
+  const attachedRef = useRef<PreparedAttachment[]>(attachments);
+  const readingRef = useRef(0);
+  useEffect(() => {
+    attachedRef.current = attachments;
+  }, [attachments]);
+  // A file still being read when another chat is opened is not added to that chat.
+  const ownerRef = useRef(draftKey);
+  useEffect(() => {
+    ownerRef.current = draftKey;
+  }, [draftKey]);
   // Switching chats swaps in that chat's own draft. This is done while rendering (React's pattern
   // for state that follows a prop), so the old chat's text is never saved under the new chat.
+  // Attached files belong to the chat they were added in, so they are dropped.
   const [draftOwner, setDraftOwner] = useState(draftKey);
   if (draftOwner !== draftKey) {
     setDraftOwner(draftKey);
     setText(readDraft(draftKey));
+    setAttachments([]);
   }
   const [listening, setListening] = useState(false);
   // "Search the web" for the next message. Switches itself off after sending, so web searches
@@ -134,8 +167,71 @@ export function MessageInput({
   useEffect(() => {
     if (seed) {
       setText(seed.text);
+      if (seed.attachments) setAttachments(seed.attachments);
     }
   }, [seed]);
+
+  // Reads the chosen files one after another (images are shrunk, PDFs and text files are read).
+  // Problems (too many, too big, unreadable) are shown as a message; the other files still attach.
+  const addFiles = useCallback(
+    async (files: File[]) => {
+      if (!canAttach || files.length === 0) return;
+      for (const file of files) {
+        // Counted from the ref, so files added in two quick batches never exceed the limits.
+        const current = attachedRef.current;
+        if (current.length + readingRef.current >= MAX_ATTACHMENTS) {
+          showToast(`You can attach up to ${MAX_ATTACHMENTS} files to one message.`, 'error');
+          break;
+        }
+        if (file.type.startsWith('image/') && current.filter((a) => a.kind === 'image').length >= MAX_IMAGES) {
+          showToast(`You can attach up to ${MAX_IMAGES} images to one message.`, 'error');
+          continue;
+        }
+        const id = (prepareCounter.current += 1);
+        const owner = ownerRef.current;
+        readingRef.current += 1;
+        setPreparing((list) => [...list, { id, name: file.name }]);
+        try {
+          const used = current.reduce((sum, a) => sum + (a.text?.length ?? 0), 0);
+          const prepared = await prepareAttachment(file, MAX_DOCUMENT_CHARS - used);
+          if (ownerRef.current !== owner) continue;
+          if (prepared.truncated) {
+            showToast(`Only the first part of "${prepared.name}" fits in one message.`, 'info');
+          }
+          attachedRef.current = [...attachedRef.current, prepared];
+          setAttachments((list) => [...list, prepared]);
+        } catch (error) {
+          showToast(error instanceof AttachmentError ? error.message : `"${file.name}" could not be attached.`, 'error');
+        } finally {
+          readingRef.current -= 1;
+          setPreparing((list) => list.filter((item) => item.id !== id));
+        }
+      }
+    },
+    [canAttach, showToast],
+  );
+
+  const removeAttachment = (id: string) => setAttachments((list) => list.filter((a) => a.id !== id));
+
+  // Pasting a screenshot attaches it; pasted text is typed as usual.
+  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(event.clipboardData.files);
+    if (!canAttach || files.length === 0) return;
+    event.preventDefault();
+    void addFiles(files);
+  };
+
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (!canAttach || !Array.from(event.dataTransfer.types).includes('Files')) return;
+    event.preventDefault();
+    setDragging(true);
+  };
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    setDragging(false);
+    if (!canAttach || event.dataTransfer.files.length === 0) return;
+    event.preventDefault();
+    void addFiles(Array.from(event.dataTransfer.files));
+  };
 
   useEffect(() => {
     adjustHeight();
@@ -270,15 +366,24 @@ export function MessageInput({
 
   const handleSend = () => {
     const trimmed = text.trim();
-    if (!trimmed || disabled || isSending) return;
+    if (preparing.length > 0) {
+      showToast('Still reading your files. Send again in a moment.', 'info');
+      return;
+    }
+    if ((!trimmed && attachments.length === 0) || disabled || isSending) return;
     stopListening();
-    writeStored(LAST_SENT_KEY, trimmed);
+    if (trimmed) writeStored(LAST_SENT_KEY, trimmed);
     // Clear the saved draft right away. When the first message is sent, this box is replaced by a
     // new one at the bottom of the chat, and that new box must not bring the sent text back.
     writeDraft(draftKey, '');
-    onSend(trimmed, webSearch ? { webSearch: true } : undefined);
+    const options = {
+      ...(webSearch ? { webSearch: true } : {}),
+      ...(attachments.length ? { attachments } : {}),
+    };
+    onSend(trimmed, Object.keys(options).length ? options : undefined);
     setWebSearch(false);
     setText('');
+    setAttachments([]);
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -303,13 +408,79 @@ export function MessageInput({
     }
   };
 
-  const canSend = text.trim().length > 0 && !disabled && !isSending;
+  const canSend = (text.trim().length > 0 || attachments.length > 0) && preparing.length === 0 && !disabled && !isSending;
+  const hasFiles = attachments.length > 0 || preparing.length > 0;
   const showCounter = text.length >= COUNTER_THRESHOLD;
 
   return (
     <div className="w-full shrink-0 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2 sm:px-6 lg:px-8">
       <div className="mx-auto w-full max-w-4xl">
-        <div className="chat-composer flex items-end gap-1.5 rounded-[26px] py-2.5 pl-4 pr-2.5 sm:pl-5">
+        <div
+          className={`chat-composer flex flex-col rounded-[26px] py-2.5 pr-2.5 ${canAttach ? 'pl-2' : 'pl-4 sm:pl-5'} ${dragging ? 'is-dragging' : ''}`}
+          onDragOver={handleDragOver}
+          onDragLeave={() => setDragging(false)}
+          onDrop={handleDrop}
+        >
+          {hasFiles && (
+            <ul className="attachment-list" aria-label="Attached files">
+              {attachments.map((file) => (
+                <li key={file.id} className="attachment-chip">
+                  {file.kind === 'image' && file.dataUrl ? (
+                    <img src={file.dataUrl} alt="" className="attachment-thumb" />
+                  ) : (
+                    <span className="attachment-icon">
+                      <FileText className="h-4 w-4" />
+                    </span>
+                  )}
+                  <span className="min-w-0 truncate">{file.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => removeAttachment(file.id)}
+                    className="attachment-remove"
+                    aria-label={`Remove ${file.name}`}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </li>
+              ))}
+              {preparing.map((file) => (
+                <li key={`reading-${file.id}`} className="attachment-chip" aria-busy="true">
+                  <span className="attachment-icon">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  </span>
+                  <span className="min-w-0 truncate">Reading {file.name}…</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="flex items-end gap-1.5">
+          {canAttach && (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept={ACCEPTED_FILES}
+                multiple
+                hidden
+                onChange={(event) => {
+                  const files = Array.from(event.target.files ?? []);
+                  // Cleared, so choosing the same file again works.
+                  event.target.value = '';
+                  void addFiles(files);
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={disabled}
+                className="press mb-0.5 flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full text-gray-400 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-40 dark:hover:bg-white/[0.08] dark:hover:text-gray-200"
+                aria-label="Attach images or files"
+                title="Attach images, PDFs or text files"
+              >
+                <Paperclip className="h-[18px] w-[18px]" />
+              </button>
+            </>
+          )}
           <textarea
             ref={textareaRef}
             value={text}
@@ -317,9 +488,10 @@ export function MessageInput({
               setText(event.target.value);
             }}
             onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
             maxLength={MAX_LENGTH}
             rows={1}
-            placeholder={listening ? 'Listening…' : 'Message Sova'}
+            placeholder={listening ? 'Listening…' : hasFiles ? 'Ask about the files (optional)' : 'Message Sova'}
             className="max-h-[280px] min-h-11 flex-1 resize-none bg-transparent px-1 py-2.5 text-[15.5px] leading-6 text-gray-900 outline-none placeholder:text-gray-400 disabled:opacity-70 dark:text-gray-100 dark:placeholder:text-gray-500"
             aria-label="Message input"
           />
@@ -384,6 +556,7 @@ export function MessageInput({
             </button>
           )}
           </div>
+          </div>
         </div>
 
         <p className="mt-2.5 text-center text-[11px] text-gray-400 dark:text-gray-500">
@@ -397,7 +570,10 @@ export function MessageInput({
             </span>
           ) : (
             <>
-              Sova can make mistakes, so double-check important info.
+              Sova can make mistakes, so double-check important info.{' '}
+              <a href="/privacy" target="_blank" rel="noopener" className="underline decoration-gray-400/60 underline-offset-2 hover:text-gray-600 dark:decoration-gray-600 dark:hover:text-gray-300">
+                Privacy
+              </a>
             </>
           )}
         </p>

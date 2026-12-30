@@ -213,5 +213,77 @@ await call("/api/user/signup", { method: "POST", body: { name: "Stream Tester Th
 // 9) Pages that do not ask for a stream still get the full JSON reply
 const json = await call("/api/message/", { method: "POST", body: { content: "Plain JSON please", model: "openrouter/free" } });
 check("JSON replies still work (status 201)", json.status === 201 && typeof json.json?.reply === "string" && json.json?.assistantMessage?.content === json.json?.reply && json.json?.topic === "Plain JSON please", `${json.status}`);
+// 10) Regenerate and edit replace the latest exchange
+{
+  const first = await stream("/api/message/", { content: "First question", model: "openrouter/free" });
+  const rid = String(first.events.find((e) => e.ev === "done").data.chatId);
+  const second = (await stream(`/api/message/${rid}`, { content: "Second question" })).events.find((e) => e.ev === "done").data;
+  const before = (await call(`/api/message/${rid}`)).json.msg;
+  const regen = await stream(`/api/message/${rid}`, { content: "Second question", replace: String(second.userMessage._id) });
+  const regenDone = regen.events.find((e) => e.ev === "done")?.data;
+  let after = (await call(`/api/message/${rid}`)).json.msg;
+  check("regenerate replaces the latest reply (same number of messages)", regenDone && after.length === 4 && after[2].content === "Second question" && after[3]._id === String(regenDone.assistantMessage._id), `${after.length}`);
+  check("...the old exchange is gone", !after.some((m) => m._id === before[3]._id || m._id === before[2]._id));
+  check("...and the model did not see the replaced reply", /Messages in context: 3/.test(regen.text), regen.text.slice(0, 160));
+  const edit = await stream(`/api/message/${rid}`, { content: "Edited question", replace: String(regenDone.userMessage._id) });
+  after = (await call(`/api/message/${rid}`)).json.msg;
+  check("edit replaces the latest question with the new text", edit.events.some((e) => e.ev === "done") && after.length === 4 && after[2].content === "Edited question" && after[0].content === "First question", after.map((m) => m.content.slice(0, 20)).join(" | "));
+  const older = await stream(`/api/message/${rid}`, { content: "x", replace: after[0]._id });
+  check("an older message cannot be replaced (422, nothing changed)", older.status === 422 && (await call(`/api/message/${rid}`)).json.msg.length === 4, String(older.status));
+  const bad = await stream(`/api/message/${rid}`, { content: "x", replace: "not-an-id" });
+  check("an invalid id is refused", bad.status === 422, String(bad.status));
+  const newChat = await stream("/api/message/", { content: "x", model: "openrouter/free", replace: after[2]._id });
+  check("replace is refused for a new chat", newChat.status === 400, String(newChat.status));
+  const failed = await stream(`/api/message/${rid}`, { content: "please fail now", replace: after[2]._id });
+  after = (await call(`/api/message/${rid}`)).json.msg;
+  check("a failed regenerate keeps the old exchange", failed.events.some((e) => e.ev === "error") && after.length === 4 && after[2].content === "Edited question", names(failed));
+  const chatInfo = (await call("/api/chat/")).json;
+  const listed = (chatInfo?.chats || chatInfo?.chat || chatInfo?.data || []).find?.((c) => String(c._id) === rid);
+  if (listed && "messageCount" in listed) check("the chat's message count stays right", listed.messageCount === 4, String(listed.messageCount));
+}
+// 11) Attached images and documents
+cookie = "";
+await call("/api/user/signup", { method: "POST", body: { name: "Files Tester", email: `files${Date.now()}@test.com`, password: "Str0ng!Passw0rd" } });
+{
+  const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+  const doc = await stream("/api/message/", { content: "Summarise my notes", model: "openrouter/free", attachments: [{ kind: "document", name: "notes.txt", text: "The secret code is 4417." }] });
+  const docDone = doc.events.find((e) => e.ev === "done")?.data;
+  check("a document's text reaches the model", /Files read: notes\.txt/.test(doc.text), doc.text.slice(0, 200));
+  check("...the saved message lists the file but not its text", docDone?.userMessage?.attachments?.[0]?.name === "notes.txt" && docDone.userMessage.attachments[0].text === undefined, JSON.stringify(docDone?.userMessage?.attachments));
+  const fid = String(docDone.chatId);
+  const listedMsgs = (await call(`/api/message/${fid}`)).json.msg;
+  // (The mock reply quotes the prompt, so only the user's message is checked.)
+  check("...and the chat's messages never return the document text", listedMsgs[0].attachments?.[0]?.kind === "document" && !JSON.stringify(listedMsgs[0]).includes("4417"), JSON.stringify(listedMsgs[0]));
+  const follow = await stream(`/api/message/${fid}`, { content: "What was the code?" });
+  check("a follow-up still has the document", /Earlier files: notes\.txt/.test(follow.text), follow.text.slice(0, 200));
+  const img = await stream(`/api/message/${fid}`, { content: "What is in this picture?", attachments: [{ kind: "image", name: "pic.png", dataUrl: PNG }] });
+  check("an image reaches a model that cannot see it only as a note", /Image arrived as a note only/.test(img.text) && !/base64/.test(img.text), img.text.slice(0, 200));
+  const imgMsgs = (await call(`/api/message/${fid}`)).json.msg;
+  check("...the image itself is not stored, only its name", imgMsgs.at(-2).attachments?.[0]?.name === "pic.png" && !JSON.stringify(imgMsgs).includes("base64"), JSON.stringify(imgMsgs.at(-2).attachments));
+  const onlyFile = await stream("/api/message/", { content: "", model: "openrouter/free", attachments: [{ kind: "document", name: "report.md", text: "# Report" }] });
+  const onlyDone = onlyFile.events.find((e) => e.ev === "done")?.data;
+  check("a message can be just a file (titled after it)", onlyDone?.topic === "report.md" && /Files read: report\.md/.test(onlyFile.text), JSON.stringify(onlyDone?.topic));
+  const bad = [
+    [{ kind: "image", name: "x.svg", dataUrl: "data:image/svg+xml;base64,PHN2Zz4=" }],
+    [{ kind: "image", name: "x.png", dataUrl: "https://evil.example/x.png" }],
+    [{ kind: "document", name: "e.txt", text: "   " }],
+    [{ kind: "video", name: "v.mp4" }],
+    Array(5).fill({ kind: "document", name: "d.txt", text: "x" }),
+    "not a list",
+  ];
+  const statuses = [];
+  for (const attachments of bad) statuses.push((await call(`/api/message/${fid}`, { method: "POST", body: { content: "x", attachments } })).status);
+  check("bad attachments are refused (400) and nothing is saved", statuses.every((s) => s === 400) && (await call(`/api/message/${fid}`)).json.msg.length === imgMsgs.length, statuses.join(","));
+}
+// 12) Large bodies are only read for signed-in users sending a message
+{
+  const big = JSON.stringify({ content: "x", attachments: [{ kind: "document", name: "big.txt", text: "y".repeat(300_000) }] });
+  const anon = await fetch(API + "/api/message/", { method: "POST", headers: { "content-type": "application/json", origin: "http://localhost:5173" }, body: big });
+  check("a large message from someone not signed in is refused before it is read (401)", anon.status === 401, String(anon.status));
+  const otherRoute = await fetch(API + "/api/user/login", { method: "POST", headers: { "content-type": "application/json", origin: "http://localhost:5173" }, body: big });
+  check("other routes keep the small body limit (413)", otherRoute.status === 413, String(otherRoute.status));
+  const tooMuchText = await call("/api/message/", { method: "POST", body: { content: "x", model: "openrouter/free", attachments: [{ kind: "document", name: "big.txt", text: "y".repeat(300_000) }] } });
+  check("documents over the text limit are refused with a reason", tooMuchText.status === 400 && /at most/.test(tooMuchText.json?.message || ""), `${tooMuchText.status} ${tooMuchText.json?.message}`);
+}
 
 console.log(results.every(Boolean) ? "ALL STREAM API CHECKS PASSED" : "SOME STREAM API CHECKS FAILED");

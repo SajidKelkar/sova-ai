@@ -24,6 +24,9 @@ messageRouter.use((req, _res, next) => {
     next();
 });
 messageRouter.use(timed("auth", userAuthMiddleware));
+// Messages may carry attached images and documents (see utils/attachments.js). Read only after the
+// sign-in check above; every other route keeps the app's small body limit.
+messageRouter.use(express.json({ limit: "12mb" }));
 // For sending: starts the independent checks below at the same time (see sendPrefetch).
 messageRouter.use(sendPrefetch);
 messageRouter.use(timed("rateLimit", authenticatedRateLimiter));

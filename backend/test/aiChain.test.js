@@ -355,3 +355,69 @@ test("client: the last chunk is kept even without a final newline", async () => 
         assert.equal(result.aiReply, "Hello world");
     } finally { close(server); }
 });
+
+// ---- images: only providers that can see them get the picture ----
+const imageMessages = [
+    { role: "system", content: "rules" },
+    { role: "user", content: [{ type: "text", text: "What is this?" }, { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }] }
+];
+// Gemini's address is fixed, so fetch is stubbed for it. Returns what Gemini was sent.
+const withGeminiStub = async (respond, run) => {
+    const realFetch = globalThis.fetch;
+    const seen = [];
+    globalThis.fetch = async (url, options) => {
+        if (!String(url).startsWith("https://generativelanguage.googleapis.com/")) return realFetch(url, options);
+        seen.push(JSON.parse(options.body));
+        return respond();
+    };
+    try { await run(seen); } finally { globalThis.fetch = realFetch; }
+};
+const sseResponse = (text) => new Response(
+    `data: ${JSON.stringify({ model: "gemini-test", choices: [{ index: 0, delta: { content: text } }] })}\n\ndata: [DONE]\n\n`,
+    { status: 200, headers: { "Content-Type": "text/event-stream" } }
+);
+
+test("chain: a message with an image goes to Gemini first, with the picture", async () => {
+    await withEnv({ GEMINI_API_KEY: "g", AI_PROVIDER_ORDER: "openrouter,gemini" }, () =>
+        withGeminiStub(() => sseResponse("A cat."), async (seen) => {
+            let openRouterCalled = false;
+            const result = await withOpenRouter(async () => { openRouterCalled = true; throw new Error("should not be asked"); }, () =>
+                streamWithFallback({ model: "m", messages: imageMessages })
+            );
+            assert.equal(result.provider, "gemini");
+            assert.equal(result.aiReply, "A cat.");
+            assert.equal(openRouterCalled, false);
+            const user = seen[0].messages.find((m) => m.role === "user");
+            assert.ok(Array.isArray(user.content));
+            assert.equal(user.content[1].image_url.url, "data:image/png;base64,AAAA");
+        })
+    );
+});
+
+test("chain: text-only messages keep the configured order", async () => {
+    await withEnv({ GEMINI_API_KEY: "g", AI_PROVIDER_ORDER: "openrouter,gemini" }, () =>
+        withGeminiStub(() => sseResponse("from gemini"), async (seen) => {
+            const result = await withOpenRouter(openRouterStreams(["from openrouter"]), () =>
+                streamWithFallback({ model: "m", messages })
+            );
+            assert.equal(result.provider, "openrouter");
+            assert.equal(seen.length, 0);
+        })
+    );
+});
+
+test("chain: if Gemini fails, the next provider gets a note instead of the image", async () => {
+    await withEnv({ GEMINI_API_KEY: "g", AI_PROVIDER_ORDER: "gemini,openrouter" }, () =>
+        withGeminiStub(() => new Response("busy", { status: 503 }), async () => {
+            let sent;
+            const result = await withOpenRouter(async (request) => { sent = request.chatRequest.messages; return openRouterStreams(["I cannot see it."])(); }, () =>
+                streamWithFallback({ model: "m", messages: imageMessages })
+            );
+            assert.equal(result.provider, "openrouter");
+            const user = sent.find((m) => m.role === "user");
+            assert.equal(typeof user.content, "string");
+            assert.match(user.content, /^What is this\?\n\n\[The user attached an image that you cannot see/);
+            assert.doesNotMatch(JSON.stringify(sent), /base64/);
+        })
+    );
+});

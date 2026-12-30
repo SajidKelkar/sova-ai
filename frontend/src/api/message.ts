@@ -17,6 +17,8 @@ export interface RawMessage {
 
 export interface NormalizedMessage {
   id: string;
+  /** The id the server saved it under. Messages shown before the server answered keep a local `id`. */
+  serverId?: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
   createdAt?: string;
@@ -28,6 +30,36 @@ export interface NormalizedMessage {
   sources?: MessageSource[];
   /** While waiting for the first words: Sova is searching the web, or checking the weather. */
   searching?: SearchStage;
+  /** Files attached to a user's message. */
+  attachments?: MessageAttachment[];
+}
+
+export interface MessageAttachment {
+  kind: 'image' | 'document';
+  name: string;
+  /** A small preview of an image, only in the session that sent it (images are not stored). */
+  previewUrl?: string;
+}
+
+/** A file as it is sent with a message (see lib/attachments). */
+export interface OutgoingAttachment {
+  kind: 'image' | 'document';
+  name: string;
+  dataUrl?: string;
+  text?: string;
+}
+
+function readAttachmentList(value: unknown): MessageAttachment[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const list: MessageAttachment[] = [];
+  for (const item of value.slice(0, 8)) {
+    if (!item || typeof item !== 'object') continue;
+    const { kind, name } = item as Record<string, unknown>;
+    if ((kind === 'image' || kind === 'document') && typeof name === 'string' && name.trim()) {
+      list.push({ kind, name: name.trim().slice(0, 120) });
+    }
+  }
+  return list.length ? list : undefined;
 }
 
 export type SearchStage = 'web' | 'weather';
@@ -118,12 +150,14 @@ function normalizeMessage(
       raw.id ||
       generateId(),
     ),
+    serverId: raw._id ? String(raw._id) : undefined,
     role,
     content,
     createdAt:
       raw.createdAt ||
       raw.timestamp,
     sources: readSources(raw.sources),
+    attachments: readAttachmentList(raw.attachments),
   };
 }
 
@@ -204,6 +238,10 @@ export interface StreamReplyOptions {
   model?: string;
   /** The user switched on "Search the web" for this message. */
   webSearch?: boolean;
+  /** Regenerate or edit: the saved id of the latest user message, which this exchange replaces. */
+  replace?: string;
+  /** Images and documents attached to the message. */
+  attachments?: OutgoingAttachment[];
   signal: AbortSignal;
   /** The chat the reply belongs to, as soon as the server has it (a new chat is saved right away). */
   onChatId?: (info: { chatId: string; isNewChat: boolean; topic?: string }) => void;
@@ -265,11 +303,16 @@ function readFinishedReply(data: unknown, content: string): Exclude<StreamReplyR
  * a message that can be shown to the user; nothing is saved for a failed reply.
  */
 export async function streamReply(options: StreamReplyOptions): Promise<StreamReplyResult> {
-  const { chatId, content, model = DEFAULT_MODEL, webSearch = false, signal, onChatId, onDelta, onSearching, onSources } = options;
+  const { chatId, content, model = DEFAULT_MODEL, webSearch = false, replace, attachments, signal, onChatId, onDelta, onSearching, onSources } = options;
   const path = chatId ? `/api/message/${chatId}` : '/api/message/';
   // The time zone lets Sova tell the model today's date and time where the user is.
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const extra = { webSearch, timeZone };
+  const extra = {
+    webSearch,
+    timeZone,
+    ...(replace ? { replace } : {}),
+    ...(attachments?.length ? { attachments } : {}),
+  };
   const body = chatId ? { content, ...extra } : { content, model, ...extra };
 
   for (let attempt = 0; ; attempt += 1) {

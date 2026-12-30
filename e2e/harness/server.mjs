@@ -106,12 +106,19 @@ if (!useRealAi) {
         const webLine = web ? `Web results used: ${(web.content.match(/^\[\d+\] /gm) || []).length} [1]\n\n` : "";
         const weather = chatRequest.messages.find((m) => m.role === "system" && /Live weather data for|did not say which place/.test(m.content));
         const weatherLine = weather ? (/did not say which place/.test(weather.content) ? "Which city do you mean? [1]\n\n" : "Weather data used: " + /Live weather data for ([^(]+)/.exec(weather.content)[1].trim() + " [1]\n\n") : "";
+        // Attached files: which documents it could read, and whether images arrived only as a note
+        // (this stand-in is OpenRouter, which gets a note instead of the picture).
+        const fileNames = (text) => [...String(text).matchAll(/<attached_file name="([^"]+)">/g)].map((m) => m[1]);
+        const filesLine = fileNames(last).length ? `Files read: ${fileNames(last).join(", ")}\n\n` : "";
+        const imageLine = /attached (an image|\d+ images) that you cannot see/.test(last) ? "Image arrived as a note only\n\n" : "";
+        const earlier = chatRequest.messages.slice(0, -1).filter((m) => m.role === "user").flatMap((m) => fileNames(m.content));
+        const earlierLine = earlier.length ? `Earlier files: ${earlier.join(", ")}\n\n` : "";
         const longPart = /longreply/i.test(last)
             ? Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1}: this is a long streamed answer used to test scrolling and the Stop button.`).join("\n\n") + "\n\n"
             : "";
         return (
             `**Mock reply** (no real AI key set). You said:\n\n> ${last.slice(0, 200)}\n\n` +
-            `Messages in context: ${history}\n\n` + webLine + weatherLine + longPart +
+            `Messages in context: ${history}\n\n` + webLine + weatherLine + filesLine + imageLine + earlierLine + longPart +
             "```js\nfunction greet(name) {\n  return `Hello, ${name}!`;\n}\n```\n\n" +
             "| Feature | Status |\n|---|---|\n| Markdown | ok |\n| Code | ok |\n\n" +
             "Tip: type a message containing `fail` to test the error path, or `slow` for an 8-second reply."

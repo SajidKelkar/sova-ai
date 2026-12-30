@@ -12,6 +12,9 @@ import { redisClient } from "../config/redis.js";
 import { isAllowedModel, resolveChatModel } from "../config/models.js";
 import { makeTopic } from "../utils/topic.js";
 import { acquireLock, releaseLock } from "../utils/chatLock.js";
+import { planReplacement } from "../utils/replaceExchange.js";
+import { reportError } from "../config/monitoring.js";
+import { attachmentsToStore, describeAttachments, readAttachments } from "../utils/attachments.js";
 
 // At most this many unsummarized messages are loaded for the prompt.
 const MAX_HISTORY_MESSAGES = 60;
@@ -52,10 +55,11 @@ export const getMessage = async (req,res) =>{
         }
 
         // Reading your own messages does not depend on which models are currently enabled.
+        // The text of attached documents stays on the server (it is only for the model).
         const message = await Message.find({
             chatId: chatId,
             userId: req.user._id
-        }).sort({ createdAt: 1, _id: 1 }).lean();
+        }).sort({ createdAt: 1, _id: 1 }).select("-attachments.text").lean();
 
         res.status(200).json({
             message: "Messages fetched seccessfull",
@@ -77,10 +81,16 @@ export const getMessage = async (req,res) =>{
  */
 const prepareSend = async (req) => {
     const { chatId } = req.params;
-    const { content, model, webSearch, timeZone } = req.body || {};
+    const { content, model, webSearch, timeZone, replace } = req.body || {};
     const normalizedContent = typeof content === "string" ? content.trim() : "";
 
-    if (!normalizedContent) {
+    const read = readAttachments(req.body?.attachments);
+    if (read.error) {
+        return { fail: { status: 400, message: read.error } };
+    }
+    const { attachments } = read;
+
+    if (!normalizedContent && attachments.length === 0) {
         return { fail: { status: 400, message: "content required" } };
     }
     if (normalizedContent.length > MAX_CONTENT_CHARS) {
@@ -102,13 +112,16 @@ const prepareSend = async (req) => {
             Message.find({ chatId, userId: req.user._id })
                 .sort({ createdAt: -1, _id: -1 })
                 .limit(MAX_HISTORY_MESSAGES)
-                .select("role content sources")
+                .select("role content sources attachments")
                 .lean()
         ]);
         if (!chat) {
             return { fail: { status: 404, message: "chat not found" } };
         }
     } else {
+        if (replace !== undefined) {
+            return { fail: { status: 400, message: "only a message in an existing chat can be replaced" } };
+        }
         if (typeof model !== "string" || !isAllowedModel(model.trim())) {
             return { fail: { status: 400, message: "model is missing or not enabled for this application" } };
         }
@@ -117,9 +130,22 @@ const prepareSend = async (req) => {
         chat = new Chat({
             userId: req.user._id,
             model: model.trim(),
-            topic: makeTopic(normalizedContent)
+            topic: makeTopic(normalizedContent || describeAttachments(attachments))
         });
         isNewChat = true;
+    }
+
+    // Regenerate or edit: the latest exchange is replaced by the new one (see replaceExchange.js).
+    let replaceIds = null;
+    let resetSummary = false;
+    if (replace !== undefined) {
+        replaceIds = typeof replace === "string" && mongoose.Types.ObjectId.isValid(replace)
+            ? planReplacement(latestMessages, replace)
+            : null;
+        if (!replaceIds) {
+            return { fail: { status: 422, message: "Only your latest message can be edited or regenerated. Please reload the chat." } };
+        }
+        latestMessages = latestMessages.slice(replaceIds.length);
     }
 
     // A chat created with a model that is no longer enabled keeps working on the default model.
@@ -129,11 +155,21 @@ const prepareSend = async (req) => {
     if (!isNewChat) {
         // The chat counts its own messages, so no separate count query is needed (very old chats
         // without the counter are counted once).
-        const totalMessages = chat.messageCount > 0
+        let totalMessages = chat.messageCount > 0
             ? chat.messageCount
             : await Message.countDocuments({ chatId: chat._id, userId: req.user._id });
+        let summarized = chat.summarizedTillMessageNumber || 0;
+        if (replaceIds) {
+            totalMessages = Math.max(0, totalMessages - replaceIds.length);
+            // The summary already covers a message that is being replaced: it is dropped and rebuilt
+            // later, so the old message cannot leak into the new answer.
+            if (summarized > totalMessages) {
+                resetSummary = true;
+                summarized = 0;
+            }
+        }
         // Only messages that are not in the summary yet, and at most the latest MAX_HISTORY_MESSAGES.
-        const wanted = Math.min(MAX_HISTORY_MESSAGES, totalMessages - (chat.summarizedTillMessageNumber || 0));
+        const wanted = Math.min(MAX_HISTORY_MESSAGES, totalMessages - summarized);
         if (wanted > 0) {
             // Loaded newest first above; back into reading order.
             oldMessages = latestMessages.slice(0, wanted).reverse();
@@ -146,7 +182,10 @@ const prepareSend = async (req) => {
         isNewChat,
         modelToUse,
         content: normalizedContent,
+        attachments,
         oldMessages,
+        replaceIds,
+        resetSummary,
         forceSearch: webSearch === true,
         timeZone
     };
@@ -154,9 +193,11 @@ const prepareSend = async (req) => {
 
 const buildPrompt = (req, prepared, webContext = "") =>
     buildMessagesForAI({
-        chat: prepared.chat,
+        // Only the summary is read from the chat here.
+        chat: prepared.resetSummary ? { summary: "" } : prepared.chat,
         oldMessages: prepared.oldMessages,
         currentMessage: prepared.content,
+        currentAttachments: prepared.attachments,
         preferences: req.user.preferences,
         webContext,
         timeZone: prepared.timeZone
@@ -166,9 +207,10 @@ const buildPrompt = (req, prepared, webContext = "") =>
  * Stores the user's message and the reply in one transaction and counts the tokens.
  * Returns the saved messages, the chat's title and the user's new token total.
  */
-const saveExchange = async (req, { chat, isNewChat, modelToUse, content }, { aiReply, usage }, sources = []) => {
+const saveExchange = async (req, { chat, isNewChat, modelToUse, content, attachments = [], replaceIds, resetSummary }, { aiReply, usage }, sources = []) => {
     const session = await mongoose.startSession();
     let committed;
+    const removing = replaceIds?.length ?? 0;
 
     try {
         committed = await session.withTransaction(async () => {
@@ -176,8 +218,26 @@ const saveExchange = async (req, { chat, isNewChat, modelToUse, content }, { aiR
                 await chat.save({ session });
             }
 
+            // Regenerate or edit: the old exchange goes in the same transaction the new one is saved
+            // in, so the chat never ends up with both or neither.
+            if (removing > 0) {
+                const removed = await Message.deleteMany(
+                    { _id: { $in: replaceIds }, chatId: chat._id, userId: req.user._id },
+                    { session }
+                );
+                if (removed.deletedCount !== removing) {
+                    throw new Error("The message to replace no longer exists");
+                }
+            }
+
             const [userMessage, assistantMessage] = await Message.create([
-                { userId: req.user._id, chatId: chat._id, role: "user", content },
+                {
+                    userId: req.user._id,
+                    chatId: chat._id,
+                    role: "user",
+                    content,
+                    ...(attachments.length ? { attachments: attachmentsToStore(attachments) } : {})
+                },
                 {
                     userId: req.user._id,
                     chatId: chat._id,
@@ -190,7 +250,7 @@ const saveExchange = async (req, { chat, isNewChat, modelToUse, content }, { aiR
 
             const chatUpdate = {
                 $inc: {
-                    messageCount: 2,
+                    messageCount: 2 - removing,
                     "usage.promptTokens": usage.promptTokens,
                     "usage.completionTokens": usage.completionTokens,
                     "usage.totalTokens": usage.totalTokens
@@ -201,7 +261,18 @@ const saveExchange = async (req, { chat, isNewChat, modelToUse, content }, { aiR
             // router) instead of being pinned to whichever model happened to answer.
             const chatSet = {};
             if (modelToUse !== chat.model) chatSet.model = modelToUse;
-            if (chat.topic === "New Chat") chatSet.topic = makeTopic(content);
+            if (chat.topic === "New Chat") chatSet.topic = makeTopic(content || describeAttachments(attachments));
+            if (removing > 0) {
+                // A summary being written right now may include the replaced messages. Releasing its
+                // lock makes that summary's save fail harmlessly; it is redone after a later message.
+                chatSet.summaryLockId = null;
+                chatSet.summaryLockExpiresAt = null;
+            }
+            if (resetSummary) {
+                chatSet.summary = "";
+                chatSet.summarizedTillMessageNumber = 0;
+                chatSet.summaryUpdatedAt = null;
+            }
             if (Object.keys(chatSet).length > 0) chatUpdate.$set = chatSet;
 
             const chatResult = await Chat.updateOne(
@@ -432,6 +503,7 @@ const sendStreamedReply = async (req, res, prepared) => {
             saved = await saveExchange(req, prepared, result, sources);
         } catch (error) {
             console.error("Saving the streamed reply failed:", error);
+            reportError(error, "save-reply");
             send("error", { status: 500, message: "Your reply could not be saved. Please try again." });
             return;
         }
@@ -442,6 +514,7 @@ const sendStreamedReply = async (req, res, prepared) => {
         // For example the new chat could not be created. The stream is already open, so the
         // failure is reported as an event.
         console.error("Streamed reply failed:", error);
+        reportError(error, "stream-reply");
         send("error", { status: 500, message: "Something went wrong on the server. Please try again." });
     } finally {
         // The save must have finished (or failed) before it can be undone.
@@ -471,6 +544,7 @@ const handleSendMessage = async (req,res, preparing) =>{
         }
     }catch(err){
         console.log(err);
+        reportError(err, "send-message");
 
         if (!res.headersSent) {
             res.status(500).json({
