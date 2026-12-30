@@ -12,11 +12,7 @@
 
 **[Try it live → sova-ai-assistant.vercel.app](https://sova-ai-assistant.vercel.app/)**
 
-![Sova AI demo: streaming code answers, a structured comparison table, live web search with cited sources, reading a chart image, quick chat search, settings and themes, and the phone layout](docs/demo.gif)
-
-https://github.com/user-attachments/assets/4e1b8f1d-282c-4061-996d-233348d5131f
-
-*Full demo in 1080p (1 min 37 s), recorded on the live site.*
+![Sova AI answering a coding question with a highlighted code block and bullet-point explanation, with recent chats in the sidebar](docs/screenshot.png)
 
 </div>
 
@@ -251,7 +247,7 @@ sova-ai/
 │       ├── lib/                   attachments, drafts, chat URLs, smooth streaming, monitoring...
 │       └── pages/ChatPage.tsx     the chat screen
 ├── e2e/                           Playwright and API test suites, test backend
-├── docs/                          demo video and GIF, architecture diagram (source in docs/diagrams)
+├── docs/                          screenshot, architecture diagram (source in docs/diagrams)
 └── .github/workflows/             CI and the uptime check
 ```
 
