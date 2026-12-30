@@ -1,0 +1,153 @@
+<!doctype html>
+<!-- Source of docs/architecture.png. Render: node docs/diagrams/render.mjs (needs Playwright). -->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  :root { --bg:#0b0b0d; --panel:#131316; --card:#1b1b1f; --line:rgba(255,255,255,.12); --text:#f4f4f5; --muted:#a1a1aa; --dim:#71717a; --accent:#fafafa; }
+  * { box-sizing: border-box; }
+  body { margin:0; width:2560px; background:var(--bg); color:var(--text); font-family: Inter, "Segoe UI", system-ui, sans-serif; }
+  .page { position:relative; padding:72px 80px 64px; background: radial-gradient(60% 40% at 50% 0%, #1c1c20 0%, var(--bg) 70%); }
+  h1 { margin:0; font: 600 54px/1.1 Georgia, serif; letter-spacing:-.02em; }
+  .sub { margin:12px 0 0; font-size:24px; color:var(--muted); }
+  .grid { position:relative; display:grid; grid-template-columns: 500px 680px 500px 460px; gap:0 80px; margin-top:56px; align-items:start; }
+  .panel { position:relative; background:var(--panel); border:1px solid var(--line); border-radius:28px; padding:28px; }
+  .panel h2 { margin:0 0 4px; font-size:28px; font-weight:650; display:flex; align-items:center; gap:12px; }
+  .panel .host { font-size:18px; color:var(--dim); margin-bottom:22px; }
+  .tag { font-size:15px; font-weight:600; color:#0b0b0d; background:#e4e4e7; border-radius:999px; padding:4px 11px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:18px; padding:16px 18px; margin-top:14px; }
+  .card b { display:block; font-size:21px; font-weight:620; }
+  .card span { display:block; margin-top:5px; font-size:17px; line-height:1.45; color:var(--muted); }
+  .label { font-size:15px; letter-spacing:.12em; text-transform:uppercase; color:var(--dim); margin:26px 0 2px; font-weight:600; }
+  .label:first-of-type { margin-top:6px; }
+  .steps { counter-reset: s; }
+  .step { position:relative; padding-left:58px; }
+  .step::before { counter-increment:s; content:counter(s); position:absolute; left:16px; top:16px; width:30px; height:30px; border-radius:50%; background:#e4e4e7; color:#0b0b0d; font-weight:700; font-size:17px; display:grid; place-items:center; }
+  .pipe { display:flex; flex-wrap:wrap; gap:10px; margin-top:12px; }
+  .pipe div { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:10px 14px; font-size:17px; color:var(--text); }
+  .pipe i { align-self:center; color:var(--dim); font-style:normal; font-size:20px; }
+  .chain .card { display:flex; align-items:center; gap:14px; }
+  .chain .card .n { width:34px; height:34px; flex:none; border-radius:10px; background:#27272a; border:1px solid var(--line); display:grid; place-items:center; font-weight:700; font-size:17px; }
+  .chain .card div { min-width:0; }
+  .chain .down { text-align:center; color:var(--dim); font-size:16px; margin:6px 0 -4px; }
+  .ops { display:grid; grid-template-columns: repeat(4, 1fr); gap:20px; margin-top:56px; }
+  .ops .card { margin:0; }
+  svg.wires { position:absolute; left:0; top:0; pointer-events:none; overflow:visible; }
+  .wire-label { font-size:16px; fill:#d4d4d8; font-weight:600; }
+  .note { margin-top:40px; font-size:18px; color:var(--dim); }
+</style>
+</head>
+<body>
+<div class="page" id="page">
+  <h1>How Sova works</h1>
+  <p class="sub">A React app streams answers from an Express API that checks every request, looks up fresh facts when needed, and falls back across four AI providers.</p>
+
+  <div class="grid">
+    <!-- Browser -->
+    <section class="panel" id="browser">
+      <h2>Browser <span class="tag">React 18 · TypeScript</span></h2>
+      <div class="host">Static site on Vercel's CDN</div>
+      <div class="card" id="b-chat"><b>Chat interface</b><span>Shows the reply as it streams, Markdown, tables, highlighted code, citations [1] [2]</span></div>
+      <div class="card"><b>Files, prepared on the device</b><span>Images resized with Canvas · PDF text read with pdf.js · nothing large uploaded</span></div>
+      <div class="card"><b>Accounts</b><span>Email + password or Google sign-in · httpOnly cookie session</span></div>
+      <div class="card"><b>Fast and smooth</b><span>Cached chats, per-chat drafts, links like /c/&lt;id&gt;, lighter effects on slow devices</span></div>
+      <div class="card"><b>Locked down</b><span>Strict Content Security Policy · security headers · errors reported to Sentry</span></div>
+    </section>
+
+    <!-- API -->
+    <section class="panel" id="api">
+      <h2>API server <span class="tag">Node.js · Express 5</span></h2>
+      <div class="host">Render · stateless, so it can run on several servers</div>
+      <div class="label">Every request</div>
+      <div class="pipe" id="pipe">
+        <div>Helmet · CORS</div><i>→</i><div>Origin check (CSRF)</div><i>→</i><div>JWT session</div><i>→</i><div>Rate limits</div><i>→</i><div>Token budget</div>
+      </div>
+      <div class="label">Sending a message</div>
+      <div class="steps">
+        <div class="card step" id="s-context"><b>Build the prompt</b><span>Instructions, today's date and time, your personalization, chat summary, recent messages, attached files</span></div>
+        <div class="card step" id="s-facts"><b>Look up fresh facts, only when needed</b><span>Weather question → live weather · news, prices, results → web search · everything else → no delay</span></div>
+        <div class="card step" id="s-ai"><b>Ask the AI provider chain</b><span>The first provider that answers writes the reply</span></div>
+        <div class="card step" id="s-stream"><b>Stream the reply</b><span>Server-Sent Events, word by word · Stop keeps what was written</span></div>
+        <div class="card step" id="s-save"><b>Save in one transaction</b><span>Message, reply, sources and token count together · regenerate/edit replaces the last exchange</span></div>
+        <div class="card step"><b>Summarise in the background</b><span>Long chats keep their context without resending everything</span></div>
+      </div>
+    </section>
+
+    <!-- AI + live data -->
+    <div>
+      <section class="panel" id="live">
+        <h2>Live data</h2>
+        <div class="card"><b>Tavily web search</b><span>4 s limit, cached 15 min, daily budgets · results fenced as untrusted text</span></div>
+        <div class="card"><b>Open-Meteo, then wttr.in</b><span>Real forecasts, reused for 10 min</span></div>
+      </section>
+      <section class="panel chain" id="providers" style="margin-top:40px">
+        <h2>AI provider chain</h2>
+        <div class="host">All on free tiers · order configurable</div>
+        <div class="card" id="p-gemini"><span class="n">1</span><div><b>Google Gemini</b><span>First choice · the one that can see images</span></div></div>
+        <div class="down">busy, out of quota or slow to start ↓</div>
+        <div class="card"><span class="n">2</span><div><b>OpenRouter</b><span>Free open models</span></div></div>
+        <div class="down">↓</div>
+        <div class="card"><span class="n">3</span><div><b>Groq</b><span>Very fast inference</span></div></div>
+        <div class="down">↓</div>
+        <div class="card"><span class="n">4</span><div><b>Cloudflare Workers AI</b><span>Last backup</span></div></div>
+        <div class="card" style="background:transparent;border-style:dashed"><div><b style="font-size:18px">Rules</b><span>A provider must start within 15–20 s when a backup exists · one that fails is skipped for a while · never switches once text was shown</span></div></div>
+      </section>
+
+    </div>
+
+    <!-- Data -->
+    <div>
+      <section class="panel" id="mongo">
+        <h2>MongoDB Atlas</h2>
+        <div class="host">Durable data</div>
+        <div class="card"><b>Users</b><span>Profile, hashed password (bcrypt), Google link, personalization</span></div>
+        <div class="card"><b>Chats and messages</b><span>Titles, summaries, sources, token usage · indexed by user and time</span></div>
+      </section>
+      <section class="panel" id="redis" style="margin-top:40px">
+        <h2>Redis</h2>
+        <div class="host">Fast, short-lived data</div>
+        <div class="card"><b>Rate limits and token budgets</b><span>Per IP, per user, per message, 10 sign-ins / 15 min</span></div>
+        <div class="card"><b>Locks</b><span>One reply per chat at a time (atomic release)</span></div>
+        <div class="card"><b>Sessions and caches</b><span>Signed-out tokens, search cache</span></div>
+      </section>
+    </div>
+  </div>
+
+  <div class="ops" id="ops">
+    <div class="card"><b>GitHub Actions CI</b><span>147 backend tests · 450 end-to-end checks in real browsers, on every push</span></div>
+    <div class="card"><b>Uptime check</b><span>Pings the API every 10 min; keeps the free server awake and alerts when it is down</span></div>
+    <div class="card"><b>Sentry</b><span>Errors from browser and server · no message text or personal data</span></div>
+    <div class="card"><b>$0 to run</b><span>Vercel, Render, Atlas, Redis, Gemini and the other providers on free plans</span></div>
+  </div>
+  <svg class="wires" id="wires"></svg>
+</div>
+<script>
+  // Connectors between boxes, drawn after layout from the boxes' real positions.
+  const page = document.getElementById("page");
+  const svg = document.getElementById("wires");
+  const r = (id) => { const e = document.getElementById(id).getBoundingClientRect(), p = page.getBoundingClientRect(); return { l: e.left - p.left, r: e.right - p.left, t: e.top - p.top, b: e.bottom - p.top, cy: (e.top + e.bottom) / 2 - p.top }; };
+  svg.setAttribute("width", page.scrollWidth); svg.setAttribute("height", page.scrollHeight);
+  svg.innerHTML = `<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#e4e4e7"/></marker></defs>`;
+  const path = (d, label, lx, ly, both) => {
+    svg.insertAdjacentHTML("beforeend", `<path d="${d}" fill="none" stroke="#e4e4e7" stroke-width="2.5" marker-end="url(#a)" ${both ? 'marker-start="url(#a)"' : ""}/>`);
+    if (label) for (const [i, line] of label.split("|").entries()) svg.insertAdjacentHTML("beforeend", `<text class="wire-label" x="${lx}" y="${ly + i * 22}" text-anchor="middle">${line}</text>`);
+  };
+  const hline = (a, b, y, label, both) => path(`M${a.r + 6} ${y} L${b.l - 6} ${y}`, label, (a.r + b.l) / 2, y - 40, both);
+  const B = r("browser"), A = r("api"), P = r("providers"), L = r("live"), M = r("mongo"), R = r("redis");
+  const chat = r("b-chat"), ai = r("s-ai"), facts = r("s-facts"), save = r("s-save"), gem = r("p-gemini");
+  hline(B, A, chat.cy - 10, "HTTPS|requests");
+  path(`M${A.l - 6} ${chat.cy + 70} L${B.r + 6} ${chat.cy + 70}`, "streamed|reply (SSE)", (B.r + A.l) / 2, chat.cy + 104);
+  // Step 2 -> live data (above), step 3 -> the provider chain (below): the two never cross.
+  const mid = (A.r + P.l) / 2;
+  path(`M${A.r + 6} ${facts.cy} L${mid - 14} ${facts.cy} L${mid - 14} ${(L.t + L.b) / 2} L${L.l - 6} ${(L.t + L.b) / 2}`, "", 0, 0);
+  path(`M${A.r + 6} ${ai.cy} L${mid + 14} ${ai.cy} L${mid + 14} ${gem.cy} L${P.l - 6} ${gem.cy}`, "", 0, 0);
+  // To MongoDB: over the top of the AI column.
+  const topY = Math.min(L.t, M.t) - 26;
+  path(`M${(A.l + A.r) / 2} ${A.t - 6} L${(A.l + A.r) / 2} ${topY} L${(M.l + M.r) / 2} ${topY} L${(M.l + M.r) / 2} ${M.t - 6}`, "users · chats · messages", (A.r + M.l) / 2 + 160, topY - 12);
+  // To Redis: underneath everything, then up into Redis.
+  const lowY = Math.max(A.b, P.b) + 34;
+  path(`M${(A.l + A.r) / 2} ${A.b + 6} L${(A.l + A.r) / 2} ${lowY} L${(R.l + R.r) / 2} ${lowY} L${(R.l + R.r) / 2} ${R.b + 6}`, "limits · locks · caches", (P.r + R.l) / 2 + 130, lowY - 14);
+  document.body.dataset.ready = "1";
+</script>
+</body>
+</html>
