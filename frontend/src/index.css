@@ -1812,7 +1812,7 @@ html.fx-lite.dark [aria-modal='true'] > .relative {
   opacity: 0.85;
   animation-duration: 22s;
 }
-.sidebar-fx .grid {
+.sidebar-fx .sidebar-grid {
   position: absolute;
   inset: 0;
   background-image: radial-gradient(rgb(var(--brand-1) / 0.3) 1px, transparent 1.3px);
@@ -1821,7 +1821,7 @@ html.fx-lite.dark [aria-modal='true'] > .relative {
   mask-image: radial-gradient(ellipse 110% 46% at 50% 0%, #000 0%, transparent 80%);
   opacity: 0.4;
 }
-.dark .sidebar-fx .grid {
+.dark .sidebar-fx .sidebar-grid {
   opacity: 0.5;
 }
 /* A soft glow rising behind the account area, so the bottom of the panel is not a flat black. */
@@ -2221,5 +2221,69 @@ html:not(.dark) .sidebar-fx::after {
   .source-chip:active,
   .suggestion-card:active {
     opacity: 0.7;
+  }
+}
+
+/* ---------- Phones: orbs ----------
+   The desktop orbs are sized by screen width, so on a phone they were small and dim, and the one at the
+   bottom right sat half off-screen as a cut-off blob that looked like a mark on the screen. On phones
+   they are large, soft and fully inside the screen (no glow in a corner), and drift slowly. Only their
+   position moves (a GPU transform, no blur), so this costs almost nothing. */
+@media (max-width: 767px) {
+  .atmosphere .orb-a {
+    width: 130vw;
+    height: 130vw;
+    left: -40vw;
+    top: -20vw;
+    background: radial-gradient(closest-side, rgb(var(--brand-1) / 0.2), transparent 72%);
+  }
+  .atmosphere .orb-b {
+    width: 120vw;
+    height: 120vw;
+    left: 10vw;
+    right: auto;
+    top: 46vh;
+    bottom: auto;
+    background: radial-gradient(closest-side, rgb(var(--brand-1) / 0.14), transparent 72%);
+  }
+  .atmosphere .orb-c {
+    width: 90vw;
+    height: 90vw;
+    left: 30vw;
+    top: 18vh;
+    background: radial-gradient(closest-side, rgb(var(--brand-1) / 0.12), transparent 72%);
+  }
+  html:not(.dark) .atmosphere .orb-a,
+  html:not(.dark) .atmosphere .orb-c {
+    background: radial-gradient(closest-side, rgb(255 255 255 / 0.95), transparent 72%);
+  }
+  html:not(.dark) .atmosphere .orb-b {
+    background: radial-gradient(closest-side, rgb(113 113 122 / 0.14), transparent 72%);
+  }
+}
+@media (max-width: 767px) and (prefers-reduced-motion: no-preference) {
+  .atmosphere .orb-a {
+    animation: orb-phone-a 26s ease-in-out infinite alternate;
+  }
+  .atmosphere .orb-b {
+    animation: orb-phone-b 32s ease-in-out infinite alternate;
+  }
+  .atmosphere .orb-c {
+    animation: orb-phone-c 38s ease-in-out infinite alternate;
+  }
+}
+@keyframes orb-phone-a {
+  to {
+    transform: translate3d(24vw, 10vh, 0) scale(1.08);
+  }
+}
+@keyframes orb-phone-b {
+  to {
+    transform: translate3d(-26vw, -12vh, 0) scale(1.1);
+  }
+}
+@keyframes orb-phone-c {
+  to {
+    transform: translate3d(-30vw, 14vh, 0) scale(1.12);
   }
 }

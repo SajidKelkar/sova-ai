@@ -190,7 +190,7 @@ export function Sidebar({
             to read. It shares the chat area's rules: it fades in after load and pauses while sliding. */}
         <div className="panel-fx sidebar-fx" aria-hidden="true">
           <span className="rays" />
-          <span className="grid" />
+          <span className="sidebar-grid" />
           {SIDEBAR_DUST.map((mote, index) => (
             <span
               key={index}
