@@ -36,6 +36,17 @@ check("age under 10 is rejected with a message", /between 10 and 100/.test(await
 await age.fill(""); await p.getByRole("dialog").locator("form button[type=submit]").tap();
 await p.waitForTimeout(2500);
 check("signup with empty age works", await p.getByRole("dialog").count() === 0);
+// The message box: a long message gets the full width, with the buttons in a row below it.
+{
+  const input = p.getByLabel("Message input");
+  await input.fill("Give me 3 quick tips to stay focused while studying for exams");
+  await p.waitForTimeout(400);
+  const text = await input.boundingBox(), composer = await p.locator(".chat-composer").boundingBox(), sendBtn = await p.getByLabel("Send message").boundingBox();
+  check("phone: long text uses most of the message box width", text.width > composer.width * 0.85, `${Math.round(text.width)} of ${Math.round(composer.width)}`);
+  check("phone: the buttons sit below long text, inside the box", sendBtn.y >= text.y + text.height - 4 && sendBtn.y + sendBtn.height <= composer.y + composer.height + 1);
+  await input.fill(""); await p.waitForTimeout(300);
+  check("phone: an empty message box stays one row", Math.abs((await input.boundingBox()).y - (await p.getByLabel("Send message").boundingBox()).y) < 20);
+}
 // desktop keeps the circular reveal + autofocus
 const d = await (await b.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
 await d.goto("http://localhost:5173/", { waitUntil: "networkidle" }); await d.waitForTimeout(1500);

@@ -453,7 +453,8 @@ export function MessageInput({
               ))}
             </ul>
           )}
-          <div className="flex items-end gap-1.5">
+          {/* On phones, once the text wraps, the text takes the full width and the buttons move to a row below. */}
+          <div className={`composer-row flex items-end gap-1.5 ${stacked ? 'is-stacked' : ''}`}>
           {canAttach && (
             <>
               <input
@@ -473,7 +474,7 @@ export function MessageInput({
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={disabled}
-                className="press mb-0.5 flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full text-gray-400 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-40 dark:hover:bg-white/[0.08] dark:hover:text-gray-200"
+                className="composer-attach press mb-0.5 flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full text-gray-400 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-40 dark:hover:bg-white/[0.08] dark:hover:text-gray-200"
                 aria-label="Attach images or files"
                 title="Attach images, PDFs or text files"
               >
@@ -492,12 +493,12 @@ export function MessageInput({
             maxLength={MAX_LENGTH}
             rows={1}
             placeholder={listening ? 'Listening…' : hasFiles ? 'Ask about the files (optional)' : 'Message Sova'}
-            className="max-h-[280px] min-h-11 flex-1 resize-none bg-transparent px-1 py-2.5 text-[15.5px] leading-6 text-gray-900 outline-none placeholder:text-gray-400 disabled:opacity-70 dark:text-gray-100 dark:placeholder:text-gray-500"
+            className="composer-text max-h-[280px] min-h-11 flex-1 resize-none bg-transparent px-1 py-2.5 text-[15.5px] leading-6 text-gray-900 outline-none placeholder:text-gray-400 disabled:opacity-70 dark:text-gray-100 dark:placeholder:text-gray-500"
             aria-label="Message input"
           />
 
           <div
-            className={`mb-0.5 flex flex-shrink-0 gap-1.5 ${stacked ? 'flex-col items-center' : 'items-center'}`}
+            className={`composer-actions mb-0.5 flex flex-shrink-0 gap-1.5 ${stacked ? 'flex-col items-center' : 'items-center'}`}
           >
           <button
             type="button"

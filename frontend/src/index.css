@@ -1766,6 +1766,23 @@ html.fx-lite.dark [aria-modal='true'] > .relative {
   }
 }
 
+/* Phones: four buttons beside the text left it only a few words wide. Once the text wraps, it takes
+   the whole width and the buttons sit in a row below (attach on the left, the rest on the right). */
+@media (max-width: 640px) {
+  .composer-row.is-stacked {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .composer-row.is-stacked .composer-text {
+    order: -1;
+    flex-basis: 100%;
+    padding-left: 6px;
+  }
+  .composer-row.is-stacked .composer-actions {
+    flex-direction: row !important;
+    margin-left: auto;
+  }
+}
 /* Attached files: chips above the text in the message box, and on the message once sent. */
 .attachment-list {
   display: flex;
