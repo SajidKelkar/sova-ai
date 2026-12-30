@@ -295,6 +295,14 @@ const waitDone = (page) => page.waitForFunction(() => !document.querySelector("[
   check("an image in a reply is not loaded", !imageRequested && await page.locator(".assistant-message-content img").count() === 0);
   check("...it is shown as a link instead", await page.locator('.assistant-message-content a[href^="https://evil.example"]').count() === 1);
   check("the page has a Content Security Policy", (await page.locator('meta[http-equiv="Content-Security-Policy"]').count()) === 1);
+  // A question and its answer separated by a single line break must stay on separate lines.
+  await send(page, "qnareply please");
+  await waitDone(page);
+  const qna = page.locator(".assistant-message-content p", { hasText: "Q1." }).last();
+  const qnaBox = await qna.boundingBox();
+  const lineHeight = await qna.evaluate((p) => parseFloat(getComputedStyle(p).lineHeight));
+  check("a question and its answer show on separate lines", !!qnaBox && qnaBox.height > lineHeight * 1.5, `height ${qnaBox?.height}, line ${lineHeight}`);
+  check("section headings get a divider line", await page.locator(".assistant-message-content h2").last().evaluate((h) => getComputedStyle(h).borderBottomStyle === "solid"));
   await ctx.close();
 }
 

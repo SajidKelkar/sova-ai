@@ -51,7 +51,10 @@ export function GoogleButton({ text, onCredential, disabled = false }: GoogleBut
   return (
     <div className={`relative min-h-[44px] ${disabled ? 'pointer-events-none opacity-60' : ''}`} aria-busy={state === 'loading'}>
       {state === 'loading' && <div className="skeleton absolute inset-0 rounded-full" aria-hidden="true" />}
-      <div ref={slotRef} className="flex w-full justify-center [color-scheme:normal]" />
+      {/* Google's button is a frame drawn in a light colour scheme. When the frame's scheme differs
+          from the page's (the page is dark), the browser paints it on an opaque white box, so the
+          slot is forced to light to keep its corners transparent. */}
+      <div ref={slotRef} className="flex w-full justify-center [color-scheme:light]" />
     </div>
   );
 }

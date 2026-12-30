@@ -190,6 +190,9 @@ html[data-text-size='large'] .user-message {
 
 .markdown-body p {
   margin: 0 0 0.9em;
+  /* Models often put a question and its answer on separate lines with a single line break.
+     Markdown would join them into one line; keeping the break keeps them apart. */
+  white-space: pre-line;
 }
 
 .markdown-body h1,
@@ -203,13 +206,24 @@ html[data-text-size='large'] .user-message {
   font-size: 1.4em;
   margin: 1.3em 0 0.55em;
 }
+/* Section headings get a hairline underneath so long answers split into clear parts. */
 .markdown-body h2 {
   font-size: 1.2em;
-  margin: 1.25em 0 0.5em;
+  margin: 1.6em 0 0.65em;
+  padding-bottom: 0.35em;
+  @apply border-b border-gray-200 dark:border-white/[0.08];
 }
 .markdown-body h3 {
-  font-size: 1.05em;
-  margin: 1.15em 0 0.4em;
+  font-size: 1.08em;
+  margin: 1.4em 0 0.45em;
+}
+/* A heading straight after a divider does not need the extra gap on top. */
+.markdown-body hr + :is(h1, h2, h3, h4) {
+  margin-top: 0;
+}
+/* A list right after its lead-in sentence sits close to it. */
+.markdown-body p + :is(ul, ol) {
+  margin-top: -0.35em;
 }
 .markdown-body h4 {
   font-size: 1em;
@@ -452,6 +466,7 @@ button:not(:disabled):focus-visible {
 
   .markdown-body {
     font-size: 15px;
+    line-height: 1.68;
   }
 }
 /* ---------- Product polish (strictly grey and black) ---------- */

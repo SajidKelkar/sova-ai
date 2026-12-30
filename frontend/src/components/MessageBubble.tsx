@@ -184,7 +184,8 @@ export const MessageBubble = memo(function MessageBubble({
       // Marks a reply that is still being written (also used by the tests).
       data-streaming={isStreaming ? 'true' : undefined}
     >
-      <div className="mx-auto flex max-w-4xl gap-3 sm:gap-4">
+      {/* On phones the avatar sits above the reply so the text gets the full width. */}
+      <div className="mx-auto flex max-w-4xl flex-col gap-2.5 sm:flex-row sm:gap-4">
         <div className={`assistant-avatar ${isWaitingForFirstWords ? 'is-thinking' : ''}`} aria-hidden="true">
           <BrandMark className="h-[18px] w-[18px]" />
         </div>
