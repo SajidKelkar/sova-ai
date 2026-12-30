@@ -1789,6 +1789,52 @@ html.fx-lite.dark [aria-modal='true'] > .relative {
 .sidebar-slot {
   will-change: width;
 }
+
+/* ---------- Sidebar light ----------
+   The sidebar gets the chat area's effects (light shafts from the top, a dotted grid that fades out,
+   drifting dust), quieter, plus the same fine edge, so both panels read as one surface. It uses the
+   .panel-fx, .rays and .dust rules, so it fades in after load, pauses while the sidebar slides, and is
+   still on phones and with reduced motion. No blur is used, so it adds almost no GPU work. */
+.sidebar-fx {
+  box-shadow:
+    inset 0 0 0 1px rgb(0 0 0 / 0.05),
+    inset 0 1px 0 rgb(255 255 255 / 0.7);
+}
+.dark .sidebar-fx {
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.06),
+    inset 0 1px 0 rgb(255 255 255 / 0.05);
+}
+.sidebar-fx .rays {
+  top: -18%;
+  width: 260%;
+  height: 80%;
+  opacity: 0.85;
+  animation-duration: 22s;
+}
+.sidebar-fx .grid {
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgb(var(--brand-1) / 0.3) 1px, transparent 1.3px);
+  background-size: 22px 22px;
+  -webkit-mask-image: radial-gradient(ellipse 110% 46% at 50% 0%, #000 0%, transparent 80%);
+  mask-image: radial-gradient(ellipse 110% 46% at 50% 0%, #000 0%, transparent 80%);
+  opacity: 0.4;
+}
+.dark .sidebar-fx .grid {
+  opacity: 0.5;
+}
+/* A soft glow rising behind the account area, so the bottom of the panel is not a flat black. */
+.sidebar-fx::after {
+  content: '';
+  position: absolute;
+  inset: auto -20% -18% -20%;
+  height: 42%;
+  background: radial-gradient(closest-side, rgb(var(--brand-1) / 0.07), transparent);
+}
+html:not(.dark) .sidebar-fx::after {
+  background: radial-gradient(closest-side, rgb(255 255 255 / 0.7), transparent);
+}
 /* Attached files: chips above the text in the message box, and on the message once sent. */
 .attachment-list {
   display: flex;

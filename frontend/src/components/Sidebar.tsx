@@ -34,6 +34,14 @@ interface SidebarProps {
   loadingChats: boolean;
 }
 
+// A few motes of dust drifting up the sidebar, like the chat area (fixed, so the same on every render).
+const SIDEBAR_DUST = Array.from({ length: 7 }, (_, index) => ({
+  left: (index * 41 + 9) % 92,
+  size: 1.5 + ((index * 13) % 2),
+  duration: 20 + ((index * 7) % 12),
+  delay: (index * 6) % 26,
+  drift: (index % 2 === 0 ? 1 : -1) * (8 + ((index * 11) % 18)),
+}));
 
 const compactNumber = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
 function formatCount(value: number): string {
@@ -172,12 +180,34 @@ export function Sidebar({
       )}
 
       <aside
-        className={`surface-sidebar panel-in fixed inset-y-0 left-0 z-40 flex w-[288px] flex-col transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] md:static md:my-2 md:ml-2 md:translate-x-0 md:rounded-[22px] md:shadow-[0_10px_34px_-14px_rgba(0,0,0,0.2)] md:dark:shadow-[0_16px_44px_-16px_rgba(0,0,0,0.75)] ${
+        className={`surface-sidebar panel-in fixed inset-y-0 left-0 z-40 flex w-[288px] flex-col transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] md:relative md:my-2 md:ml-2 md:translate-x-0 md:rounded-[22px] md:shadow-[0_10px_34px_-14px_rgba(0,0,0,0.2)] md:dark:shadow-[0_16px_44px_-16px_rgba(0,0,0,0.75)] ${
           isMobileOpen
             ? 'translate-x-0 shadow-[12px_0_40px_rgba(0,0,0,0.1)] dark:shadow-none'
             : '-translate-x-full'
         }`}
       >
+        {/* The same light as the chat area (shafts, dotted grid, dust), quieter so the list stays easy
+            to read. It shares the chat area's rules: it fades in after load and pauses while sliding. */}
+        <div className="panel-fx sidebar-fx" aria-hidden="true">
+          <span className="rays" />
+          <span className="grid" />
+          {SIDEBAR_DUST.map((mote, index) => (
+            <span
+              key={index}
+              className="dust"
+              style={
+                {
+                  left: `${mote.left}%`,
+                  '--s': `${mote.size}px`,
+                  '--d': `${mote.duration}s`,
+                  '--delay': `-${mote.delay}s`,
+                  '--dx': `${mote.drift}px`,
+                } as React.CSSProperties
+              }
+            />
+          ))}
+        </div>
+
         {/* Header */}
         <div className="relative z-[1] flex h-16 items-center justify-between px-4">
           <div className="flex items-center gap-2.5">
